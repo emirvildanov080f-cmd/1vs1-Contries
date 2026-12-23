@@ -52,30 +52,8 @@ export default function Panels(props: PanelProps) {
   };
 
   return (
-    <div className={`sheet${sheetOpen ? ' open' : ''}`}>
-      <div className="sheet-tabs" role="tablist" aria-label="Панели">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            className={`sheet-tab${tab === t.id && sheetOpen ? ' active' : ''}`}
-            onClick={(): void => selectTab(t.id)}
-          >
-            <span className="sheet-tab-icon">{t.icon}</span>
-            <span>{t.label}</span>
-            {t.id === 'diplomacy' && state.offers.some((o) => o.toId === viewerId) && <span className="badge-dot">!</span>}
-          </button>
-        ))}
-      </div>
-      {!sheetOpen && (
-        <button type="button" className="sheet-peek" onClick={(): void => setSheetOpen(true)}>
-          {selectedCountry ? `📍 ${selectedCountry.nameRu}` : 'Нажмите страну на карте'}
-          {region ? ` · ${owner?.name ?? ''}` : ''}
-        </button>
-      )}
-      {sheetOpen && (
+    <>
+      <div className={`sheet${sheetOpen ? ' open' : ' closed'}`} aria-hidden={!sheetOpen}>
         <div className="sheet-body">
           <div className="sheet-head">
             {selectedCountry && region ? (
@@ -108,8 +86,32 @@ export default function Panels(props: PanelProps) {
             </div>
           )}
         </div>
+      </div>
+
+      {!sheetOpen && (
+        <button type="button" className="sheet-peek-floating" onClick={(): void => setSheetOpen(true)}>
+          {selectedCountry ? `📍 ${selectedCountry.nameRu}` : 'Нажмите страну на карте'}
+          {region ? ` · ${owner?.name ?? ''}` : ''} ▴
+        </button>
       )}
-    </div>
+
+      <nav className="rail" aria-label="Панели: фронт, стройка, дипломатия, миссии">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            aria-pressed={tab === t.id && sheetOpen}
+            aria-label={t.label}
+            className={`rail-btn${tab === t.id && sheetOpen ? ' active' : ''}`}
+            onClick={(): void => selectTab(t.id)}
+          >
+            <span className="rail-icon">{t.icon}</span>
+            <span className="rail-label">{t.label}</span>
+            {t.id === 'diplomacy' && state.offers.some((o) => o.toId === viewerId) && <span className="badge-dot">!</span>}
+          </button>
+        ))}
+      </nav>
+    </>
   );
 }
 

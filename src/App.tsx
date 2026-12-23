@@ -9,7 +9,7 @@ import {
   reachableTargets, tick,
 } from './engine/engine';
 import type { Army, GameEvent, GameState, PlayerAction } from './engine/types';
-import { GUEST_PLAYER_ID, HOST_PLAYER_ID, randomRoomCode, RoomSession, type LobbyInfo, type SessionCallbacks } from './net/session';
+import { GUEST_PLAYER_ID, HOST_PLAYER_ID, randomRoomCode, RoomSession, type LobbyInfo, type SessionCallbacks, type TransportKind } from './net/session';
 
 type Screen = 'menu' | 'game';
 type Role = 'solo' | 'host' | 'guest';
@@ -49,6 +49,7 @@ export default function App() {
   const [joining, setJoining] = useState(false);
   const [busy, setBusy] = useState(false);
   const [lobby, setLobby] = useState<LobbyInfo>({ guestCountryId: null, guestName: '' });
+  const [transport, setTransport] = useState<TransportKind | null>(null);
 
   const gameRef = useRef<GameState | null>(null);
   const myIdRef = useRef<string>('human-1');
@@ -121,6 +122,7 @@ export default function App() {
   }, [updateState]);
 
   const makeCallbacks = useCallback((): SessionCallbacks => ({
+    onTransport(kind) { setTransport(kind); },
     onLobby(info) { setLobby(info); },
     onStart(state) { resetGameUi(state, GUEST_PLAYER_ID, 'guest'); },
     onSnapshot(state) { updateState(state); },
@@ -285,6 +287,7 @@ export default function App() {
     setJoining(false);
     setBusy(false);
     setLobby({ guestCountryId: null, guestName: '' });
+    setTransport(null);
     setRoomCode('');
     cancelOrder();
     const url = new URL(window.location.href);
@@ -412,6 +415,7 @@ export default function App() {
           <div className="menu-shapes" aria-hidden="true"><span>▭</span><span>◼</span><span>▲</span><span>●</span><span>◆</span><span>✦</span></div>
           <h1>1 VS 1 · СТРАНЫ</h1>
           <p>Мобильная RTS: строй фигуры-здания, собирай армию, заключай союзы и завоёвывай Европу против ботов или с другом по ссылке.</p>
+          <div className="menu-version">v1.1.0</div>
         </header>
 
         <section className="menu-card">
@@ -471,6 +475,7 @@ export default function App() {
               <ul className="lobby-status">
                 <li>{candidateId ? `✅ Вы: ${COUNTRY_BY_ID.get(candidateId)?.nameRu ?? ''}` : '⬜ Вы ещё не выбрали страну выше'}</li>
                 <li>{lobby.guestCountryId ? `✅ Друг${lobby.guestName ? ` (${lobby.guestName})` : ''}: ${COUNTRY_BY_ID.get(lobby.guestCountryId)?.nameRu ?? ''}` : '⏳ Ждём друга…'}</li>
+                {transport && <li>{transport === 'direct' ? '🔗 P2P: прямое соединение устройство-устройство' : transport === 'relay' ? '🔗 P2P: соединение через реле (NAT)' : '🔗 P2P: устанавливаем соединение…'}</li>}
               </ul>
               {lobby.guestCountryId && !lobbyAdjacent && (
                 <p className="hint warn">⛔ Матч начнётся только когда оба выберут соседние страны (взаимное соседство обязательно). Ваш выбор: {COUNTRY_BY_ID.get(candidateId ?? '')?.nameRu ?? '—'}.</p>
@@ -508,6 +513,7 @@ export default function App() {
                 <ul className="lobby-status">
                   <li>✅ Вы в комнате как <b>{COUNTRY_BY_ID.get(candidateId ?? '')?.nameRu ?? '—'}</b></li>
                   <li>⏳ Хост запустит матч, когда оба выберут соседние страны. Не закрывайте вкладку.</li>
+                  {transport && <li>{transport === 'direct' ? '🔗 P2P: прямое соединение устройство-устройство' : transport === 'relay' ? '🔗 P2P: соединение через реле (NAT)' : '🔗 P2P: устанавливаем соединение…'}</li>}
                 </ul>
               )}
             </div>
@@ -552,6 +558,18 @@ export default function App() {
           <span className="hud-res" title="Золото">💰 {myPlayer ? Math.floor(myPlayer.gold) : 0}<small>+{inc.gold.toFixed(1)}/с</small></span>
           <span className="hud-res" title="Население">👥 {myPlayer ? Math.floor(myPlayer.manpower) : 0}<small>+{inc.pop.toFixed(1)}/с</small></span>
         </div>
+        {role !== 'solo' && transport && (
+          <span
+            className={`hud-transport${transport === 'relay' ? ' relay' : ''}`}
+            title={transport === 'direct'
+              ? 'Прямое P2P-соединение устройство-устройство (WebRTC)'
+              : transport === 'relay'
+                ? 'Соединение через реле (NAT не дал прямой путь), но игра идёт как обычно'
+                : 'Устанавливаем P2P-соединение…'}
+          >
+            🔗<span>{transport === 'direct' ? 'P2P напрямую' : transport === 'relay' ? 'P2P · реле' : 'P2P…'}</span>
+          </span>
+        )}
         <div className="hud-speed" role="group" aria-label="Скорость игры">
           {[0, 1, 2, 3].map((s) => (
             <button

@@ -9,7 +9,10 @@ export interface LobbyInfo {
   guestName: string;
 }
 
+export type TransportKind = 'direct' | 'relay' | 'connecting';
+
 export interface SessionCallbacks {
+  onTransport(kind: TransportKind): void;
   onLobby(info: LobbyInfo): void;
   onStart(state: GameState): void;
   onSnapshot(state: GameState): void;
@@ -30,6 +33,14 @@ export type NetMessage =
   | { type: 'action'; action: PlayerAction }
   | { type: 'error'; message: string }
   | { type: 'bye' };
+
+// STUN серверы для WebRTC: помогают устройствам найти прямой путь друг к другу (P2P).
+// Google STUN публичный и бесплатный; сам трафик игры идёт напрямую между устройствами.
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
@@ -89,6 +100,8 @@ export class RoomSession {
   private lobby: LobbyInfo = { guestCountryId: null, guestName: '' };
   private destroyed = false;
   private outbox: NetMessage[] = [];
+  private transportKind: TransportKind = 'connecting';
+  private transportTimer: number | undefined;
 
   private constructor(role: 'host' | 'guest', peer: Peer, cb: SessionCallbacks) {
     this.role = role;
@@ -97,7 +110,7 @@ export class RoomSession {
   }
 
   static async createHost(code: string, cb: SessionCallbacks): Promise<RoomSession> {
-    const peer = new Peer(peerIdForRoom(code));
+    const peer = new Peer(peerIdForRoom(code), { config: { iceServers: ICE_SERVERS } });
     const session = new RoomSession('host', peer, cb);
     peer.on('connection', (conn: DataConnection) => {
       session.attach(conn);
@@ -110,7 +123,7 @@ export class RoomSession {
   }
 
   static async createGuest(code: string, cb: SessionCallbacks): Promise<RoomSession> {
-    const peer = new Peer();
+    const peer = new Peer({ config: { iceServers: ICE_SERVERS } });
     const session = new RoomSession('guest', peer, cb);
     peer.on('error', (err: Error & { type?: string }) => {
       if (!session.destroyed) cb.onError(`Подключение: ${err.message || 'ошибка соединения'}`);
@@ -124,6 +137,7 @@ export class RoomSession {
   private attach(conn: DataConnection): void {
     this.conn = conn;
     conn.on('open', () => {
+      this.startTransportWatch();
       if (this.role === 'guest') this.send({ type: 'hello', name: '' });
       const queued = this.outbox;
       this.outbox = [];
@@ -221,8 +235,42 @@ export class RoomSession {
     if (this.role === 'guest') this.send({ type: 'action', action });
   }
 
+  /** Определяет по WebRTC-статистике, идёт ли соединение напрямую (P2P) или через реле. */
+  private startTransportWatch(): void {
+    const pc = this.conn?.peerConnection;
+    if (!pc) return;
+    const report = async (): Promise<void> => {
+      if (this.destroyed) return;
+      try {
+        const stats = await pc.getStats();
+        const localTypes = new Map<string, string>();
+        let pairLocalId: string | null = null;
+        stats.forEach((st) => {
+          const r = st as unknown as Record<string, unknown>;
+          if (r.type === 'local-candidate' && typeof r.id === 'string') {
+            localTypes.set(r.id, String(r.candidateType ?? ''));
+          }
+          if (r.type === 'candidate-pair' && r.nominated === true && r.state === 'succeeded'
+            && typeof r.localCandidateId === 'string') {
+            pairLocalId = r.localCandidateId;
+          }
+        });
+        if (pairLocalId) {
+          const kind: TransportKind = localTypes.get(pairLocalId) === 'relay' ? 'relay' : 'direct';
+          if (kind !== this.transportKind) {
+            this.transportKind = kind;
+            this.cb.onTransport(kind);
+          }
+        }
+      } catch { /* статистика временно недоступна */ }
+    };
+    void report();
+    this.transportTimer = window.setInterval(() => { void report(); }, 1500);
+  }
+
   destroy(): void {
     this.destroyed = true;
+    if (this.transportTimer !== undefined) window.clearInterval(this.transportTimer);
     try { this.send({ type: 'bye' }); } catch { /* соединение уже закрыто */ }
     this.conn?.close();
     this.peer.destroy();
