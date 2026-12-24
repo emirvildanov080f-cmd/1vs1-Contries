@@ -89,6 +89,62 @@ export const UNITS: Record<UnitKind, UnitDef> = {
 
 export const UNIT_ORDER: UnitKind[] = ['infantry', 'tanks', 'artillery', 'aviation'];
 
+export const ALLY_COST = 250;
+/** Торговля: сосед с готовым портом даёт +1💰/с за границу, с городом +0.5💰/с (этап 5) */
+export const TRADE_PORT_GOLD = 1;
+export const TRADE_CITY_GOLD = 0.5;
+/** Синергии: завод +20% золота при готовой нефти в регионе; танки +20% дороже без завода */
+export const FACTORY_OIL_BONUS = 0.2;
+export const TANKS_NO_FACTORY_MULT = 1.2;
+
+/** Архетипы ботов по BOTS.md: задают приоритеты стройки */
+export type BotArchetype = 'industrial' | 'resource' | 'coastal' | 'agrarian';
+export const ARCHETYPE_WEIGHTS: Record<BotArchetype, Record<BuildingKind, number>> = {
+  industrial: { city: 0.7, factory: 1.0, warIndustry: 0.5, oil: 0.4, port: 0.3, airbase: 0.5 },
+  resource: { city: 0.6, factory: 0.8, warIndustry: 0.4, oil: 1.0, port: 0.3, airbase: 0.3 },
+  coastal: { city: 0.8, factory: 0.6, warIndustry: 0.3, oil: 0.4, port: 1.0, airbase: 0.5 },
+  agrarian: { city: 1.0, factory: 0.5, warIndustry: 0.2, oil: 0.3, port: 0.3, airbase: 0.2 },
+};
+/** Сколько зданий одного вида держит зрелый регион бота */
+export const BUILDING_CAPS: Record<BuildingKind, number> = {
+  city: 2, factory: 2, warIndustry: 1, oil: 1, port: 1, airbase: 1,
+};
+
+/** Параметры миролюбия ботов (BOTS.md) */
+export const BOT_PARAMS = {
+  gracePeriodSec: 90,
+  unprovokedWarRatioVsHuman: 2.2,
+  botVsBotWarRatio: 2.5,
+  provokedWarRatio: 1.3,
+  grudgeDecaySec: 240,
+  warCooldownSec: 240,
+  maxConcurrentOffensiveWars: 1,
+  offerCooldownMinSec: 40,
+  offerCooldownVarSec: 40,
+  offerLifetimeSec: 90,
+  defenseThreshold: 6,
+  defenseThresholdAgrarian: 4,
+  thinkIntervalSec: 1,
+  infraWeight: 0.55,
+  diplomacyWeight: 0.2,
+  defenseWeight: 0.2,
+};
+
+/** Кампания из 7 миссий (проверки — в engine.checkMissions) */
+export interface MissionDef {
+  title: string;
+  desc: string;
+}
+export const MISSIONS: MissionDef[] = [
+  { title: 'Строительство', desc: 'Постройте любое здание до готовности' },
+  { title: 'Экономика', desc: 'Доход золота не ниже 12/с' },
+  { title: 'Армия', desc: 'Соберите 20 войск суммарно' },
+  { title: 'Экспансия', desc: 'Владейте 3 регионами' },
+  { title: 'Инфраструктура', desc: 'Постройте порт ◆ и авиабазу ✦' },
+  { title: 'Первая победа', desc: 'Выиграйте битву: захватите регион или уничтожьте гарнизон' },
+  { title: 'Региональная держава', desc: 'Владейте 6 регионами' },
+];
+
 export const START_GOLD = 900;
 export const START_MANPOWER = 700;
 export const BASE_GOLD_PER_REGION = 2;
