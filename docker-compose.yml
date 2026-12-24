@@ -1,0 +1,12 @@
+# Самый простой деплой на свой VPS/мини-ПК:
+#   docker compose up -d
+# Сервер будет на порту 8787 (ws://ВАШ_IP:8787 снаружи; за HTTPS-прокси — wss://).
+services:
+  relay:
+    build: .
+    container_name: 1vs1-relay
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787

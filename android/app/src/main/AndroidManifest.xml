@@ -22,8 +22,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Deep link для онлайн-комнат: onevs1://join?room=ABC123
-                 Ссылка из мессенджера откроет приложение сразу с заполненным кодом комнаты. -->
+            <!-- Deep link для онлайн-комнат: onevs1://join?room=ABC123 -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

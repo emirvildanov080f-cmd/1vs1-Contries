@@ -56,8 +56,9 @@ export interface UnitDef {
   costPop: number;
   attack: number;
   defense: number;
-  /** секунд на один переход */
+  /** секунд на один переход (используется с этапа 4) */
   hopTime: number;
+  /** дальность в переходах (используется с этапа 4) */
   range: number;
   requiresBuilding: BuildingKind | null;
   desc: string;
@@ -88,41 +89,8 @@ export const UNITS: Record<UnitKind, UnitDef> = {
 
 export const UNIT_ORDER: UnitKind[] = ['infantry', 'tanks', 'artillery', 'aviation'];
 
-export interface MissionDef {
-  title: string;
-  desc: string;
-  reward: number;
-}
-
-export const MISSIONS: MissionDef[] = [
-  { title: 'Стройка', desc: 'Построй 1 объект (фигуру на карте)', reward: 300 },
-  { title: 'Армия', desc: 'Найми 3 пехоты', reward: 300 },
-  { title: 'Казна', desc: 'Накопи 1200 золота', reward: 400 },
-  { title: 'Захват', desc: 'Захвати 1 страну', reward: 600 },
-  { title: 'Броня', desc: 'Построй военпром ▲ и собери 2 танка', reward: 800 },
-  { title: 'Дипломатия', desc: 'Заключи союз', reward: 600 },
-  { title: 'Доминация', desc: 'Контролируй 5 стран', reward: 1500 },
-];
-
-export interface CandidateDef {
-  countryId: string;
-  flag: string;
-  blurb: string;
-}
-
-/** Стартовые страны из ТЗ (полигон ID world-atlas: PL, DE, FR, TR, IT, ES). */
-export const CANDIDATES: CandidateDef[] = [
-  { countryId: '616', flag: '🇵🇱', blurb: 'Центр Европы: 7 соседей, выход к морю на севере' },
-  { countryId: '276', flag: '🇩🇪', blurb: 'Сильная экономика, много границ для экспансии' },
-  { countryId: '250', flag: '🇫🇷', blurb: 'Море, Пиренеи и Альпы — удобно обороняться' },
-  { countryId: '792', flag: '🇹🇷', blurb: 'Мост между Европой и Азией, тёплые воды' },
-  { countryId: '380', flag: '🇮🇹', blurb: 'Сапог в Средиземноморье: Альпы прикрывают тыл' },
-  { countryId: '724', flag: '🇪🇸', blurb: 'Пиренейский полуостров: мало удобных вторжений' },
-];
-
 export const START_GOLD = 900;
 export const START_MANPOWER = 700;
 export const BASE_GOLD_PER_REGION = 2;
 export const BASE_POP_PER_REGION = 1;
 export const MANPOWER_PER_REGION = 800;
-export const ALLIANCE_COST = 250;
