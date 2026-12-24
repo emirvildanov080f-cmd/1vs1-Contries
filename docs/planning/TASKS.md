@@ -4,15 +4,15 @@
 > Отмечаем `[x]` только когда критерий готовности этапа из ROADMAP выполнен.
 
 ## Этап 1 — Скелет и конвейер
-- [ ] Vite + React + TS strict, ноль `any` (S)
-- [ ] Capacitor android-проект + deep-link `onevs1://join` (S)
-- [ ] GitHub Actions: сборка APK-артефакта по workflow_dispatch (M)
-- [ ] Стартовый экран-заглушка + превью-сервер (S)
+- [x] Vite + React + TS strict, ноль `any` (S)
+- [x] Capacitor android-проект + deep-link `onevs1://join` (S)
+- [x] GitHub Actions: сборка APK по workflow_dispatch/тегу (прогон — при релизе) (M)
+- [x] Стартовый экран-заглушка + превью-сервер (S)
 
 ## Этап 2 — Движок MVP
-- [ ] Типы состояния и баланс (здания/юниты/миссии) (M)
-- [ ] `createGame / tick / applyAction`: экономика, стройка, найм (L)
-- [ ] Unit-тесты движка (M)
+- [x] Типы состояния и баланс (здания/юниты) (M)
+- [x] `createGame / tick / applyAction`: экономика, стройка, найм (L)
+- [x] Unit-тесты движка (M)
 
 ## Этап 3 — Карта
 - [ ] Генератор: RDP + хеш-соседство + морские соседи + столицы (M)
