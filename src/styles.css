@@ -371,3 +371,64 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   background: #162636; border: 1px dashed var(--gold);
 }
 .online-btn { margin-top: 10px; }
+
+/* ---------- Этап 7: рейка, вкладки, липкая шапка, анимации ---------- */
+.game-screen { animation: fadein 0.3s ease-out; }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+
+.game-rail {
+  position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 8px; z-index: 24;
+}
+.game-rail button {
+  width: 52px; height: 52px; border-radius: 50%;
+  background: rgba(17, 29, 43, 0.92); border: 1px solid var(--line);
+  font-size: 1.3rem; cursor: pointer; touch-action: manipulation; color: var(--text);
+}
+.game-rail button.active { background: var(--gold); border-color: #8a6a1c; }
+
+.rail-popover {
+  position: absolute; right: 76px; top: 50%; transform: translateY(-50%);
+  width: min(330px, 78vw); max-height: 72dvh; overflow-y: auto;
+  padding: 14px 16px; z-index: 33;
+  background: rgba(14, 24, 38, 0.97); border: 1px solid var(--line); border-radius: 18px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  animation: railin 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes railin {
+  from { opacity: 0; transform: translateY(-50%) translateX(16px); }
+  to { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+.rail-pop-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 1.05rem; }
+.rail-pop-head button {
+  min-width: 40px; min-height: 40px; border-radius: 10px;
+  background: #162636; border: 1px solid var(--line); color: var(--text);
+  font-weight: 800; cursor: pointer;
+}
+.mission-list, .stats-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 7px;
+  font-size: 0.9rem; line-height: 1.4;
+}
+.mission-list li, .stats-list li {
+  padding: 8px 10px; border-radius: 10px;
+  background: #162636; border: 1px solid var(--line); color: var(--muted);
+}
+.mission-list li.current { border-color: var(--gold); color: var(--text); }
+.mission-list li.done { color: #7fd6a4; }
+.help-text { color: var(--muted); font-size: 0.9rem; line-height: 1.55; margin: 0 0 8px; }
+.help-text b { color: var(--text); }
+
+.region-panel { display: flex; flex-direction: column; overflow: hidden; }
+.panel-body { overflow-y: auto; min-height: 0; padding-right: 2px; }
+.panel-tabs {
+  display: flex; gap: 6px; margin-top: 12px;
+  position: sticky; top: 0; z-index: 2;
+  background: rgba(14, 24, 38, 0.97); padding: 4px 0 8px;
+}
+.panel-tabs button {
+  flex: 1; min-height: 48px; border-radius: 12px;
+  background: #162636; border: 1px solid var(--line); color: var(--muted);
+  font-weight: 800; font-size: 0.95rem; cursor: pointer; touch-action: manipulation;
+}
+.panel-tabs button.active { background: var(--gold); color: var(--gold-dark); border-color: #8a6a1c; }

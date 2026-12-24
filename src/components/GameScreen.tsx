@@ -93,6 +93,11 @@ export default function GameScreen({
   const [hireQty, setHireQty] = useState<number>(1);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [victorySeen, setVictorySeen] = useState(false);
+  const [panelTab, setPanelTab] = useState<'army' | 'hire' | 'build'>('army');
+  const [railPanel, setRailPanel] = useState<'missions' | 'stats' | 'help' | null>(null);
+  useEffect(() => {
+    setPanelTab('army');
+  }, [selectedId]);
   const toastSeq = useRef(0);
   const emptyUnavailable = useMemo(() => new Set<string>(), []);
 
@@ -307,20 +312,26 @@ export default function GameScreen({
       const y = lerp(from.capital.y, to.capital.y, clamp(m.progress, 0, 1));
       const isMine = m.ownerId === HUMAN;
       elements.push(
-        <g key={`m-${m.id}`}>
+        <g
+          key={`m-${m.id}`}
+          style={{
+            transform: `translate(${x}px, ${y}px)`,
+            transition: mode === 'guest' ? 'transform 280ms linear' : 'none',
+          }}
+        >
           {m.mode === 'airstrike' && (
             <line
-              x1={from.capital.x} y1={from.capital.y} x2={x} y2={y}
+              x1={from.capital.x - x} y1={from.capital.y - y} x2={0} y2={0}
               stroke={isMine ? '#ffd75e' : '#ff8a7a'} strokeWidth={font * 0.22}
               strokeDasharray={`${font * 0.7} ${font * 0.5}`} opacity={0.85}
             />
           )}
-          <circle cx={x} cy={y} r={badgeR * 1.05} fill={isMine ? '#ffd75e' : '#ff8a7a'} stroke="#0a0f16" strokeWidth={0.1} />
-          <text x={x} y={y + badgeR * 0.45} textAnchor="middle" fontSize={badgeR * 1.3}>
+          <circle cx={0} cy={0} r={badgeR * 1.05} fill={isMine ? '#ffd75e' : '#ff8a7a'} stroke="#0a0f16" strokeWidth={0.1} />
+          <text x={0} y={badgeR * 0.45} textAnchor="middle" fontSize={badgeR * 1.3}>
             {UNITS[m.unit].emoji}
           </text>
           <text
-            x={x + badgeR * 1.1} y={y + badgeR * 0.6} fontSize={font * 0.72}
+            x={badgeR * 1.1} y={badgeR * 0.6} fontSize={font * 0.72}
             fill="#fff" stroke="#0a0f16" strokeWidth={font * 0.16} paintOrder="stroke" fontWeight={700}
           >
             {m.count}
@@ -465,6 +476,74 @@ export default function GameScreen({
         })}
       </div>
 
+      <div className="game-rail">
+        <button
+          type="button"
+          className={railPanel === 'missions' ? 'active' : ''}
+          aria-label="Миссии кампании"
+          aria-pressed={railPanel === 'missions'}
+          onClick={(): void => setRailPanel((r) => (r === 'missions' ? null : 'missions'))}
+        >
+          🎯
+        </button>
+        <button
+          type="button"
+          className={railPanel === 'stats' ? 'active' : ''}
+          aria-label="Статистика"
+          aria-pressed={railPanel === 'stats'}
+          onClick={(): void => setRailPanel((r) => (r === 'stats' ? null : 'stats'))}
+        >
+          📊
+        </button>
+        <button
+          type="button"
+          className={railPanel === 'help' ? 'active' : ''}
+          aria-label="Как играть"
+          aria-pressed={railPanel === 'help'}
+          onClick={(): void => setRailPanel((r) => (r === 'help' ? null : 'help'))}
+        >
+          ❓
+        </button>
+      </div>
+
+      {railPanel && (
+        <aside className="rail-popover">
+          <div className="rail-pop-head">
+            <b>{railPanel === 'missions' ? '🎯 Кампания' : railPanel === 'stats' ? '📊 Статистика' : '❓ Как играть'}</b>
+            <button type="button" aria-label="Закрыть" onClick={(): void => setRailPanel(null)}>✕</button>
+          </div>
+          {railPanel === 'missions' && (
+            <ul className="mission-list">
+              {MISSIONS.map((m, i) => (
+                <li key={m.title} className={i < missionIdx ? 'done' : i === missionIdx ? 'current' : ''}>
+                  {i < missionIdx ? '✅' : i === missionIdx ? '▶️' : '🔒'} <b>{m.title}</b> — {m.desc}
+                </li>
+              ))}
+            </ul>
+          )}
+          {railPanel === 'stats' && (
+            <ul className="stats-list">
+              <li>🏴 Регионов: <b>{myRegionCount}</b></li>
+              <li>💰 Доход: <b>{inc.gold.toFixed(1)}/с</b> · 👥 <b>{inc.pop.toFixed(1)}/с</b></li>
+              <li>🏗 Зданий построено: <b>{me?.stats.buildingsBuilt ?? 0}</b></li>
+              <li>⚔️ Выиграно боёв: <b>{me?.stats.battlesWon ?? 0}</b></li>
+              <li>🏴 Захвачено регионов: <b>{me?.stats.regionsCaptured ?? 0}</b></li>
+              <li>🎖 Всего нанято: <b>{me ? UNIT_ORDER.reduce((sum, k) => sum + me.stats.recruited[k], 0) : 0}</b></li>
+            </ul>
+          )}
+          {railPanel === 'help' && (
+            <div>
+              <p className="help-text"><b>Цель:</b> выполняйте миссии кампании (🎯 в HUD) и не дайте захватить все свои регионы.</p>
+              <p className="help-text"><b>Свой регион:</b> вкладки «Найм» и «Стройка». Нефтяной регион помечен 🛢 — нефть + завод дают синергию.</p>
+              <p className="help-text"><b>Атака:</b> «➜ Отправить» у войск и тап по цели. Артиллерия 🎯 бьёт на 2 перехода без захвата, авиация ✈️ — на 4 и возвращается.</p>
+              <p className="help-text"><b>Море:</b> переход через пролив — только из региона с портом ◆.</p>
+              <p className="help-text"><b>Союз:</b> 250💰 соседу в его панели. Союзники зелёные: через них можно маршировать. Торговля с мирными соседями даёт золото.</p>
+              <p className="help-text"><b>Скорость:</b> кнопки ⏸ ▶ ▶▶ ▶▶▶ вверху. В онлайне скоростью рулит хост.</p>
+            </div>
+          )}
+        </aside>
+      )}
+
       {targeting && (
         <div className="target-bar">
           <div className="target-text">
@@ -522,6 +601,7 @@ export default function GameScreen({
             </button>
           </div>
 
+          <div className="panel-body">
           {selRegion.buildings.length > 0 && (
             <div className="panel-buildings">
               {selRegion.buildings.map((b) => (
@@ -539,6 +619,14 @@ export default function GameScreen({
 
           {isMine ? (
             <>
+              <div className="panel-tabs" role="tablist" aria-label="Разделы региона">
+                <button type="button" role="tab" aria-selected={panelTab === 'army'} className={panelTab === 'army' ? 'active' : ''} onClick={(): void => setPanelTab('army')}>🎖 Армия</button>
+                <button type="button" role="tab" aria-selected={panelTab === 'hire'} className={panelTab === 'hire' ? 'active' : ''} onClick={(): void => setPanelTab('hire')}>➕ Найм</button>
+                <button type="button" role="tab" aria-selected={panelTab === 'build'} className={panelTab === 'build' ? 'active' : ''} onClick={(): void => setPanelTab('build')}>🏗 Стройка</button>
+              </div>
+
+              {panelTab === 'army' && (
+                <>
               <h3>Армия</h3>
               <div className="unit-rows">
                 {UNIT_ORDER.map((k) => {
@@ -575,7 +663,11 @@ export default function GameScreen({
                   );
                 })}
               </div>
+                </>
+              )}
 
+              {panelTab === 'hire' && (
+                <>
               <h3>Найм</h3>
               <div className="qty-switch" role="group" aria-label="Количество найма">
                 {[1, 5, 10].map((q) => (
@@ -616,7 +708,11 @@ export default function GameScreen({
                   );
                 })}
               </div>
+                </>
+              )}
 
+              {panelTab === 'build' && (
+                <>
               <h3>Строительство</h3>
               <div className="build-grid">
                 {BUILDING_ORDER.map((k) => {
@@ -647,6 +743,8 @@ export default function GameScreen({
               </div>
               {selRegion.buildings.length >= MAX_BUILDINGS_PER_REGION && (
                 <p className="panel-note">Максимум 6 объектов в регионе.</p>
+              )}
+                </>
               )}
             </>
           ) : (
@@ -700,6 +798,7 @@ export default function GameScreen({
               )}
             </>
           )}
+          </div>
         </section>
       )}
 
