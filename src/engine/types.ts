@@ -32,6 +32,8 @@ export interface RegionState {
 export interface PlayerStats {
   buildingsBuilt: number;
   recruited: Record<UnitKind, number>;
+  regionsCaptured: number;
+  battlesWon: number;
 }
 
 export interface PlayerState {
@@ -43,9 +45,21 @@ export interface PlayerState {
   isBot: boolean;
   alive: boolean;
   stats: PlayerStats;
+  /** индекс текущей миссии кампании (0..MISSIONS.length) у людей; у ботов 0 */
+  missionIndex: number;
+  /** время следующего возможного предложения союза от этого бота */
+  nextBotOfferAt: number;
 }
 
-export type GameEventKind = 'buildingReady' | 'battle' | 'capture' | 'info';
+/** Висящее предложение союза (от бота человеку или между людьми в онлайне) */
+export interface AllianceOffer {
+  id: string;
+  fromId: string;
+  toId: string;
+  sentAt: number;
+}
+
+export type GameEventKind = 'buildingReady' | 'battle' | 'capture' | 'alliance' | 'mission' | 'info';
 
 /** Армия одного вида войск в пути между регионами. */
 export interface March {
@@ -90,6 +104,16 @@ export interface GameState {
   graph: Record<string, string[]>;
   /** морские соседи (проливы): id страны -> id соседей */
   seaGraph: Record<string, string[]>;
+  /** явные союзы: ключ pairKey(a,b) -> 'ally'; отсутствие ключа = нейтралитет (или война по warUntil) */
+  relations: Record<string, 'ally'>;
+  /** пары в состоянии войны: ключ pairKey(a,b) -> время окончания перемирия */
+  warUntil: Record<string, number>;
+  /** обиды: ключ `${жертва}|${обидчик}` -> время, когда обида истечёт */
+  grudges: Record<string, number>;
+  /** висящие предложения союза */
+  offers: AllianceOffer[];
+  /** время последнего цикла ИИ ботов */
+  lastBotThink: number;
   /** id страны -> русское название (для событий; движок не зависит от датасета) */
   countryNames: Record<string, string>;
 }
@@ -101,7 +125,13 @@ export type PlayerAction =
   /** Отправить войска из региона в другой: наземные маршируют кратчайшим путём с боями и захватом; авиация бьёт и возвращается (дальность 4) */
   | { kind: 'move'; playerId: string; fromId: string; toId: string; unit: UnitKind; count: number }
   /** Артиллерийский обстрел цели на расстоянии ≤2 перехода, без перемещения и захвата */
-  | { kind: 'shell'; playerId: string; fromId: string; toId: string; count: number };
+  | { kind: 'shell'; playerId: string; fromId: string; toId: string; count: number }
+  /** Предложить союз соседу (250💰; бот отвечает сразу по шансу от сил и обиды) */
+  | { kind: 'proposeAlliance'; playerId: string; targetId: string }
+  /** Ответить на висящее предложение союза */
+  | { kind: 'respondAlliance'; playerId: string; offerId: string; accept: boolean }
+  /** Разорвать союз (цель затаит обиду) */
+  | { kind: 'breakAlliance'; playerId: string; targetId: string };
 
 export interface ActionResult {
   state: GameState;

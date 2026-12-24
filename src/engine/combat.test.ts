@@ -26,6 +26,8 @@ function newGame(seed = 42): GameState {
 function tweak(s: GameState, fn: (st: GameState) => void): GameState {
   const c = structuredClone(s);
   fn(c);
+  // Заморозка ИИ ботов (этап 5): эти тесты проверяют чистую механику боя этапа 4
+  c.lastBotThink = 1e9;
   return c;
 }
 

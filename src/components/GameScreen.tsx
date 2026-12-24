@@ -3,10 +3,11 @@ import MapBoard from './MapBoard';
 import type { MapScope } from '../data/datasets';
 import {
   applyAction, armyTotal, bfsDistances, createGame, defenseBonusOf,
-  getPlayer, hasBuildingDone, incomeOf, manpowerCap, playerRegions, tick,
+  getPlayer, hasBuildingDone, incomeOf, isOilRegion, manpowerCap,
+  playerRegions, relationOf, tick,
 } from '../engine/engine';
 import {
-  BUILDING_ORDER, BUILDINGS, MAX_BUILDINGS_PER_REGION, UNIT_ORDER, UNITS,
+  ALLY_COST, BUILDING_ORDER, BUILDINGS, MAX_BUILDINGS_PER_REGION, MISSIONS, UNIT_ORDER, UNITS,
 } from '../engine/content';
 import type {
   CountryData, GameEvent, GameState, PlayerAction, UnitKind,
@@ -14,6 +15,7 @@ import type {
 
 const HUMAN = 'human-1';
 const ENEMY_SHADES = ['#8c4444', '#7c3a4a', '#93502f', '#6e3f63', '#86504f', '#5f4455'];
+const NEUTRAL_SHADES = ['#5b6b7a', '#647686', '#52616e', '#6d5f6a'];
 const STRONGEST_ORDER: UnitKind[] = ['tanks', 'artillery', 'aviation', 'infantry'];
 const SPEED_LABELS: Record<number, string> = { 0: '⏸', 1: '▶', 2: '▶▶', 3: '▶▶▶' };
 
@@ -116,7 +118,12 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
   const me = getPlayer(game, HUMAN);
   const humanAlive = Boolean(me?.alive);
   const myRegionCount = playerRegions(game, HUMAN).length;
-  const victory = humanAlive && myRegionCount === countries.length;
+  const missionIdx = me?.missionIndex ?? 0;
+  const campaignDone = missionIdx >= MISSIONS.length;
+  const missionLabel = campaignDone
+    ? '🏆 Кампания пройдена'
+    : `🎯 ${missionIdx + 1}/${MISSIONS.length} ${MISSIONS[missionIdx]?.title ?? ''}`;
+  const victory = humanAlive && (myRegionCount === countries.length || campaignDone);
   const inc = incomeOf(game, HUMAN);
   const cap = manpowerCap(game, HUMAN);
   const homeName = byId.get(countryId)?.nameRu ?? countryId;
@@ -135,7 +142,8 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
     for (const [id, d] of dist) {
       if (d === 0 || d > maxD) continue;
       const owner = game.regions[id]?.ownerId;
-      if ((targeting.mode === 'shell' || targeting.unit === 'aviation') && owner === HUMAN) continue;
+      if ((targeting.mode === 'shell' || targeting.unit === 'aviation') && owner
+        && (owner === HUMAN || relationOf(game, HUMAN, owner) === 'ally')) continue;
       set.add(id);
     }
     return set;
@@ -151,7 +159,10 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
       } else if (r.ownerId === HUMAN) {
         out[c.id] = '#2e6fd8';
       } else {
-        out[c.id] = ENEMY_SHADES[hashOf(c.id) % ENEMY_SHADES.length] as string;
+        const rel = relationOf(game, HUMAN, r.ownerId);
+        if (rel === 'ally') out[c.id] = '#2fae6e';
+        else if (rel === 'war') out[c.id] = ENEMY_SHADES[hashOf(c.id) % ENEMY_SHADES.length] as string;
+        else out[c.id] = NEUTRAL_SHADES[hashOf(c.id) % NEUTRAL_SHADES.length] as string;
       }
     }
     return out;
@@ -281,6 +292,12 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
   const selRegion = selectedId ? game.regions[selectedId] : undefined;
   const selOwner = selRegion ? getPlayer(game, selRegion.ownerId) : undefined;
   const isMine = Boolean(selRegion && selRegion.ownerId === HUMAN);
+  const selRel = selRegion ? relationOf(game, HUMAN, selRegion.ownerId) : 'neutral';
+  const myRegionIds = new Set(playerRegions(game, HUMAN).map((r) => r.countryId));
+  const adjacentToMe = Boolean(
+    selectedCountry
+    && [...selectedCountry.neighbors, ...selectedCountry.seaNeighbors].some((n) => myRegionIds.has(n)),
+  );
 
   return (
     <main className="game-screen">
@@ -300,6 +317,7 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
         <div className="hud-strip">
           <span className="hud-flag">🏴 {homeName}</span>
           <span className="hud-chip">{myRegionCount} рег.</span>
+          <span className="hud-chip mission-chip">{missionLabel}</span>
           <span className="hud-spacer" />
           <button type="button" className="hud-icon-btn" aria-label="Новая игра" onClick={onRestart}>↺</button>
           <button type="button" className="hud-icon-btn" aria-label="В меню выбора страны" onClick={onExit}>🏠</button>
@@ -327,6 +345,33 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.tone}`}>{t.text}</div>
         ))}
+      </div>
+
+      <div className="offers">
+        {game.offers.filter((o) => o.toId === HUMAN).map((o) => {
+          const from = getPlayer(game, o.fromId);
+          return (
+            <div key={o.id} className="offer-card">
+              <div className="offer-text">🤝 <b>{from?.name}</b> предлагает союз!</div>
+              <div className="offer-btns">
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={(): void => { act({ kind: 'respondAlliance', playerId: HUMAN, offerId: o.id, accept: true }); }}
+                >
+                  Принять
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn alt"
+                  onClick={(): void => { act({ kind: 'respondAlliance', playerId: HUMAN, offerId: o.id, accept: false }); }}
+                >
+                  Отклонить
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {targeting && (
@@ -366,7 +411,11 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
               <div className="panel-sub">
                 {isMine
                   ? 'Ваш регион'
-                  : `Враг: ${selOwner?.name ?? '—'}`}
+                  : selRel === 'ally'
+                    ? `Союзник 🤝 · ${selOwner?.name ?? '—'}`
+                    : selRel === 'war'
+                      ? `⚔️ Война · ${selOwner?.name ?? '—'}`
+                      : `Нейтрал · ${selOwner?.name ?? '—'}`}
                 {selRegion.buildings.length > 0
                   ? ` · объектов: ${selRegion.buildings.length}`
                   : ''}
@@ -391,6 +440,10 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
                 </span>
               ))}
             </div>
+          )}
+
+          {selectedId && isOilRegion(selectedId) && (
+            <p className="panel-note">🛢 Нефтяной регион: нефть ● здесь особенно выгодна, а завод ◼ с ней даёт +20% золота.</p>
           )}
 
           {isMine ? (
@@ -507,7 +560,7 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
             </>
           ) : (
             <>
-              <h3>Гарнизон врага</h3>
+              <h3>{selRel === 'ally' ? 'Гарнизон союзника' : selRel === 'war' ? 'Гарнизон врага' : 'Гарнизон'}</h3>
               {armyTotal(selRegion.army) === 0 ? (
                 <p className="panel-note">🎉 Гарнизон пуст — регион легко захватить.</p>
               ) : (
@@ -530,6 +583,30 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
                 Выберите свой регион с армией, нажмите «➜ Отправить» или «✈️ Удар», затем эту страну.
                 Артиллерию можно оставить дома и нажать «🎯 Обстрел» (2 перехода).
               </p>
+              {selOwner?.isBot && selRel === 'neutral' && (
+                <button
+                  type="button"
+                  className="btn-ghost panel-wide"
+                  onClick={(): void => { act({ kind: 'proposeAlliance', playerId: HUMAN, targetId: selRegion.ownerId }); }}
+                >
+                  🤝 Предложить союз · {ALLY_COST}💰
+                </button>
+              )}
+              {selOwner?.isBot && selRel === 'ally' && (
+                <button
+                  type="button"
+                  className="btn-ghost panel-wide danger"
+                  onClick={(): void => { act({ kind: 'breakAlliance', playerId: HUMAN, targetId: selRegion.ownerId }); }}
+                >
+                  💔 Разорвать союз (бот затаит обиду)
+                </button>
+              )}
+              {selRel === 'neutral' && !adjacentToMe && (
+                <p className="panel-note">Союз предлагается только соседним странам — сначала приблизьтесь к границе.</p>
+              )}
+              {selRel === 'ally' && (
+                <p className="panel-note">Союзник: ваши армии свободно проходят через его регионы и могут остаться гарнизоном, торговля продолжается.</p>
+              )}
             </>
           )}
         </section>
@@ -549,8 +626,10 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
       {humanAlive && victory && !victorySeen && (
         <div className="game-overlay">
           <div className="overlay-card">
-            <h2>🎉 Вся карта ваша!</h2>
-            <p>Вы захватили все страны на этой карте. Кампания и финал — на этапе 5.</p>
+            <h2>🏆 Победа!</h2>
+            <p>{campaignDone
+              ? 'Кампания из 7 миссий пройдена — вы стали региональной державой!'
+              : 'Вы захватили все страны на этой карте!'}</p>
             <button type="button" className="btn-primary" onClick={(): void => setVictorySeen(true)}>Продолжить</button>
             <button type="button" className="btn-ghost" onClick={onRestart}>↺ Новая игра</button>
             <button type="button" className="btn-ghost" onClick={onExit}>🗺️ Другая страна</button>

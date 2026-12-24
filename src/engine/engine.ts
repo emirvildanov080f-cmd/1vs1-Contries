@@ -1,9 +1,12 @@
 import {
-  BASE_GOLD_PER_REGION, BASE_POP_PER_REGION, BUILDINGS, MANPOWER_PER_REGION,
-  MAX_BUILDINGS_PER_REGION, START_GOLD, START_MANPOWER, UNITS,
+  ALLY_COST, ARCHETYPE_WEIGHTS, BASE_GOLD_PER_REGION, BASE_POP_PER_REGION, BOT_PARAMS,
+  BUILDING_CAPS, BUILDING_ORDER, BUILDINGS, FACTORY_OIL_BONUS, MANPOWER_PER_REGION,
+  MAX_BUILDINGS_PER_REGION, MISSIONS, START_GOLD, START_MANPOWER, TANKS_NO_FACTORY_MULT,
+  TRADE_CITY_GOLD, TRADE_PORT_GOLD, UNITS,
+  type BotArchetype,
 } from './content';
 import type {
-  ActionResult, Army, BuildingKind, CountryData, GameEvent, GameState,
+  ActionResult, AllianceOffer, Army, BuildingKind, CountryData, GameEvent, GameState,
   March, PlayerAction, PlayerState, RegionState, TickResult, UnitKind,
 } from './types';
 
@@ -57,13 +60,106 @@ export function incomeOf(state: GameState, playerId: string): { gold: number; po
   for (const r of playerRegions(state, playerId)) {
     gold += BASE_GOLD_PER_REGION;
     pop += BASE_POP_PER_REGION;
+    const hasOil = r.buildings.some((b) => b.done && b.kind === 'oil');
     for (const b of r.buildings) {
       if (!b.done) continue;
-      gold += BUILDINGS[b.kind].goldPerSec;
+      let g = BUILDINGS[b.kind].goldPerSec;
+      if (b.kind === 'factory' && hasOil) g *= 1 + FACTORY_OIL_BONUS; // синергия нефть+завод
+      gold += g;
       pop += BUILDINGS[b.kind].popPerSec;
+    }
+    // Торговля: мирные соседи с портом/городом дают доход на границу; война торговлю останавливает
+    const neighbors = [...(state.graph[r.countryId] ?? []), ...(state.seaGraph[r.countryId] ?? [])];
+    for (const nId of neighbors) {
+      const n = state.regions[nId];
+      if (!n || n.ownerId === playerId) continue;
+      if (relationOf(state, playerId, n.ownerId) === 'war') continue;
+      for (const b of n.buildings) {
+        if (!b.done) continue;
+        if (b.kind === 'port') gold += TRADE_PORT_GOLD;
+        else if (b.kind === 'city') gold += TRADE_CITY_GOLD;
+      }
     }
   }
   return { gold, pop };
+}
+
+// ---------------- Дипломатия ----------------
+
+export const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+export type RelationView = 'self' | 'ally' | 'war' | 'neutral';
+
+export function relationOf(state: GameState, a: string, b: string): RelationView {
+  if (a === b) return 'self';
+  const key = pairKey(a, b);
+  if (state.relations[key] === 'ally') return 'ally';
+  if ((state.warUntil[key] ?? 0) > state.time) return 'war';
+  return 'neutral';
+}
+
+function grudgeActive(state: GameState, targetId: string, offenderId: string): boolean {
+  return (state.grudges[`${targetId}|${offenderId}`] ?? 0) > state.time;
+}
+
+function hashStr(v: string): number {
+  let h = 0;
+  for (let i = 0; i < v.length; i++) h = (h * 31 + v.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+/** «Нефтяной» регион по хэшу id страны: нефть там выгоднее для ботов (и в UI помечается) */
+export function isOilRegion(countryId: string): boolean {
+  return hashStr(countryId) % 3 === 0;
+}
+
+/** Фиксация враждебности: война между парой до истечения кулдауна + обида защитника на атакующего. */
+function registerHostility(state: GameState, attackerId: string, defenderId: string): void {
+  if (attackerId === defenderId) return;
+  state.warUntil[pairKey(attackerId, defenderId)] = state.time + BOT_PARAMS.warCooldownSec;
+  state.grudges[`${defenderId}|${attackerId}`] = state.time + BOT_PARAMS.grudgeDecaySec;
+}
+
+function clearPairHostility(state: GameState, a: string, b: string): void {
+  delete state.warUntil[pairKey(a, b)];
+  delete state.grudges[`${a}|${b}`];
+  delete state.grudges[`${b}|${a}`];
+}
+
+function cleanupDiplomacy(state: GameState): void {
+  for (const k of Object.keys(state.warUntil)) {
+    if ((state.warUntil[k] ?? 0) <= state.time) delete state.warUntil[k];
+  }
+  for (const k of Object.keys(state.grudges)) {
+    if ((state.grudges[k] ?? 0) <= state.time) delete state.grudges[k];
+  }
+  state.offers = state.offers.filter((o) => state.time - o.sentAt <= BOT_PARAMS.offerLifetimeSec);
+}
+
+function totalPower(state: GameState, playerId: string, mode: 'attack' | 'defense'): number {
+  return playerRegions(state, playerId).reduce((sum, r) => sum + armyPower(r.army, mode), 0);
+}
+
+function shareBorder(state: GameState, a: string, b: string): boolean {
+  const bRegions = new Set(playerRegions(state, b).map((r) => r.countryId));
+  for (const r of playerRegions(state, a)) {
+    const neighbors = [...(state.graph[r.countryId] ?? []), ...(state.seaGraph[r.countryId] ?? [])];
+    if (neighbors.some((n) => bRegions.has(n))) return true;
+  }
+  return false;
+}
+
+function formAlliance(state: GameState, events: GameEvent[], a: string, b: string): void {
+  state.relations[pairKey(a, b)] = 'ally';
+  clearPairHostility(state, a, b);
+  state.offers = state.offers.filter(
+    (o) => !((o.fromId === a && o.toId === b) || (o.fromId === b && o.toId === a)),
+  );
+  const pa = getPlayer(state, a);
+  const pb = getPlayer(state, b);
+  const text = `🤝 Союз заключён: ${pa?.name ?? a} + ${pb?.name ?? b}!`;
+  pushEvent(events, state, 'alliance', text, pa?.countryId ?? null, a);
+  pushEvent(events, state, 'alliance', text, pb?.countryId ?? null, b);
 }
 
 /** Суммарный бонус к обороне региона от готовых зданий (город +15%, авиабаза +20% — аддитивно). */
@@ -214,6 +310,7 @@ export function createGame(opts: CreateGameOptions): GameState {
   const rngHolder: GameState = {
     time: 0, tickCount: 0, speed: 1, seed, rngState: seed >>> 0 || 1, nextId: 0,
     players: [], regions: {}, marches: [], graph: {}, seaGraph: {}, countryNames: {},
+    relations: {}, warUntil: {}, grudges: {}, offers: [], lastBotThink: 0,
   };
   for (const c of opts.countries) {
     const human = humanByCountry.get(c.id);
@@ -225,7 +322,8 @@ export function createGame(opts: CreateGameOptions): GameState {
       players.push({
         id: human.id, name: human.name, countryId: c.id,
         gold: START_GOLD, manpower: START_MANPOWER, isBot: false, alive: true,
-        stats: { buildingsBuilt: 0, recruited: emptyArmy() },
+        stats: { buildingsBuilt: 0, recruited: emptyArmy(), regionsCaptured: 0, battlesWon: 0 },
+        missionIndex: 0, nextBotOfferAt: 0,
       });
     } else {
       ownerId = `bot-${c.id}`;
@@ -234,7 +332,8 @@ export function createGame(opts: CreateGameOptions): GameState {
       players.push({
         id: ownerId, name: c.nameRu, countryId: c.id,
         gold: 600 + Math.floor(rand(rngHolder) * 500), manpower: 600, isBot: true, alive: true,
-        stats: { buildingsBuilt: 0, recruited: emptyArmy() },
+        stats: { buildingsBuilt: 0, recruited: emptyArmy(), regionsCaptured: 0, battlesWon: 0 },
+        missionIndex: 0, nextBotOfferAt: 0,
       });
     }
     regions[c.id] = { countryId: c.id, ownerId, buildings: [], army };
@@ -285,9 +384,12 @@ function doHire(state: GameState, playerId: string, countryId: string, unit: Uni
     return `${UNITS[unit].name} требует готовое здание: ${BUILDINGS[req].name} ${BUILDINGS[req].shape}`;
   }
   const def = UNITS[unit];
-  if (player.gold < def.costGold * count) return `Не хватает золота: нужно ${def.costGold * count}`;
+  const goldCost = unit === 'tanks' && !hasBuildingDone(state, playerId, 'factory')
+    ? Math.round(def.costGold * count * TANKS_NO_FACTORY_MULT)
+    : def.costGold * count;
+  if (player.gold < goldCost) return `Не хватает золота: нужно ${goldCost}`;
   if (player.manpower < def.costPop * count) return `Не хватает населения: нужно ${def.costPop * count}`;
-  player.gold -= def.costGold * count;
+  player.gold -= goldCost;
   player.manpower -= def.costPop * count;
   region.army[unit] += count;
   player.stats.recruited[unit] += count;
@@ -333,11 +435,18 @@ function checkPlayerDeath(state: GameState, events: GameEvent[], playerId: strin
   pushEvent(events, state, 'info', `💀 ${player.name} уничтожен!`, player.countryId, playerId);
 }
 
+function noteBattleWon(state: GameState, playerId: string): void {
+  const pl = getPlayer(state, playerId);
+  if (pl) pl.stats.battlesWon += 1;
+}
+
 /** Захват региона наземной армией: смена владельца и частичное разрушение зданий. */
 function captureRegion(state: GameState, events: GameEvent[], region: RegionState, newOwnerId: string): void {
   const oldOwnerId = region.ownerId;
   region.ownerId = newOwnerId;
   region.buildings = region.buildings.filter(() => rand(state) >= CAPTURE_DESTROY_CHANCE);
+  const conqueror = getPlayer(state, newOwnerId);
+  if (conqueror) conqueror.stats.regionsCaptured += 1;
   const name = countryName(state, region.countryId);
   pushEvent(events, state, 'capture', `🏴 Захвачена страна ${name}!`, region.countryId, newOwnerId);
   if (oldOwnerId !== newOwnerId) {
@@ -396,7 +505,7 @@ function arriveNext(state: GameState, events: GameEvent[], march: March): boolea
   // Авиация в пути туда: промежуточные регионы игнорируются, на цели — удар и разворот домой
   if (march.mode === 'airstrike' && !march.returning) {
     if (isFinal) {
-      if (dest.ownerId !== march.ownerId) {
+      if (dest.ownerId !== march.ownerId && relationOf(state, march.ownerId, dest.ownerId) !== 'ally') {
         const outcome = resolveBattle(march.unit, march.count, dest.army, defenseBonusOf(dest));
         dest.army = outcome.defenderSurvivors;
         const defWiped = armyTotal(dest.army) === 0;
@@ -407,6 +516,8 @@ function arriveNext(state: GameState, events: GameEvent[], march: March): boolea
           defWiped ? `⚠️ ${name}: гарнизон уничтожен с воздуха!` : `🛡️ ${name}: авиаудар отбит`,
           destId, dest.ownerId);
         march.count = outcome.attackerSurvivors;
+        registerHostility(state, march.ownerId, dest.ownerId);
+        if (defWiped && outcome.attackerSurvivors > 0) noteBattleWon(state, march.ownerId);
         if (march.count <= 0) {
           removeMarch(state, march);
           return false;
@@ -427,8 +538,8 @@ function arriveNext(state: GameState, events: GameEvent[], march: March): boolea
     return false;
   }
 
-  // Наземный марш
-  if (dest.ownerId === march.ownerId) {
+  // Наземный марш: свои и союзные регионы — свободный проход (финал — гарнизоном хозяину)
+  if (dest.ownerId === march.ownerId || relationOf(state, march.ownerId, dest.ownerId) === 'ally') {
     if (isFinal) {
       dest.army[march.unit] += march.count;
       removeMarch(state, march);
@@ -448,6 +559,8 @@ function arriveNext(state: GameState, events: GameEvent[], march: March): boolea
   pushEvent(events, state, 'battle',
     defWiped ? `⚠️ ${name}: гарнизон уничтожен!` : `🛡️ ${name}: оборона устояла`,
     destId, dest.ownerId);
+  registerHostility(state, march.ownerId, dest.ownerId);
+  if (defWiped && atkSurvivors > 0) noteBattleWon(state, march.ownerId);
 
   if (defWiped && atkSurvivors > 0) {
     captureRegion(state, events, dest, march.ownerId);
@@ -503,6 +616,7 @@ function doMove(
   let mode: March['mode'];
   if (unit === 'aviation') {
     if (to.ownerId === playerId) return 'Авиация не бьёт по своим регионам — выберите вражескую страну';
+    if (relationOf(state, playerId, to.ownerId) === 'ally') return 'Авиация не бьёт по союзникам';
     const p = findPath(state, fromId, toId, 'union');
     if (!p) return 'Не найти маршрут для авиации';
     const maxRange = UNITS.aviation.range;
@@ -544,6 +658,7 @@ function doShell(
   if (count <= 0) return 'Количество должно быть больше нуля';
   if (from.army.artillery < count) return 'Не хватает артиллерии в этом регионе';
   if (to.ownerId === playerId) return 'Нельзя обстреливать свои регионы';
+  if (relationOf(state, playerId, to.ownerId) === 'ally') return 'Нельзя обстреливать союзника — он под защитой договора';
   const dist = bfsDistances(state, fromId, 'land').get(toId);
   const maxRange = UNITS.artillery.range;
   if (dist === undefined || dist > maxRange) {
@@ -560,7 +675,275 @@ function doShell(
   pushEvent(events, state, 'battle',
     defWiped ? `⚠️ ${name}: гарнизон обстрелян и уничтожен!` : `🛡️ ${name}: обстрел отбит`,
     toId, to.ownerId);
+  registerHostility(state, playerId, to.ownerId);
+  if (defWiped && outcome.attackerSurvivors > 0) noteBattleWon(state, playerId);
   return null;
+}
+
+// ---------------- Дипломатические действия ----------------
+
+function doProposeAlliance(state: GameState, events: GameEvent[], playerId: string, targetId: string): string | null {
+  const me = getPlayer(state, playerId);
+  const target = getPlayer(state, targetId);
+  if (!me || !target) return 'Игрок не найден';
+  if (!me.alive || !target.alive) return 'Игрок выбыл';
+  if (playerId === targetId) return 'Нельзя заключить союз с самим собой';
+  if (relationOf(state, playerId, targetId) === 'ally') return 'Вы уже союзники';
+  if (!shareBorder(state, playerId, targetId)) return 'Союз возможен только с соседней страной';
+  if (state.offers.some((o) => o.fromId === playerId && o.toId === targetId)) {
+    return 'Предложение уже отправлено — ждите ответа';
+  }
+  if (state.offers.some((o) => o.fromId === targetId && o.toId === playerId)) {
+    return 'Вам уже предложен союз — ответьте на него выше на карте';
+  }
+  if (me.gold < ALLY_COST) return `Нужно ${ALLY_COST}💰 на предложение союза`;
+  me.gold -= ALLY_COST;
+
+  if (!target.isBot) {
+    // Человек-получатель (онлайн, этап 6): висящее предложение
+    state.offers.push({ id: `o${nextId(state)}`, fromId: playerId, toId: targetId, sentAt: state.time });
+    pushEvent(events, state, 'alliance', `🤝 Предложение союза отправлено: ${target.name}`, target.countryId, playerId);
+    return null;
+  }
+  // Бот решает сразу: шанс от относительной силы, при обиде — почти отказ
+  const myPow = totalPower(state, playerId, 'attack');
+  const theirPow = totalPower(state, targetId, 'attack');
+  const base = 0.45 + 0.55 * (myPow / (myPow + theirPow + 1));
+  const chance = grudgeActive(state, targetId, playerId) ? 0.05 : Math.min(base, 0.92);
+  if (rand(state) < chance) {
+    formAlliance(state, events, playerId, targetId);
+  } else {
+    pushEvent(events, state, 'alliance', `💼 ${target.name} отклонил предложение союза`, target.countryId, playerId);
+  }
+  return null;
+}
+
+function doRespondAlliance(state: GameState, events: GameEvent[], playerId: string, offerId: string, accept: boolean): string | null {
+  const idx = state.offers.findIndex((o) => o.id === offerId && o.toId === playerId);
+  if (idx < 0) return 'Предложение не найдено — оно истекло или уже обработано';
+  const offer = state.offers[idx] as AllianceOffer;
+  state.offers.splice(idx, 1);
+  if (accept) {
+    formAlliance(state, events, offer.fromId, playerId);
+  } else {
+    const me = getPlayer(state, playerId);
+    pushEvent(events, state, 'alliance',
+      `💼 ${me?.name ?? playerId} отклонил ваше предложение союза`, me?.countryId ?? null, offer.fromId);
+  }
+  return null;
+}
+
+function doBreakAlliance(state: GameState, events: GameEvent[], playerId: string, targetId: string): string | null {
+  const me = getPlayer(state, playerId);
+  const target = getPlayer(state, targetId);
+  if (!me || !target) return 'Игрок не найден';
+  if (relationOf(state, playerId, targetId) !== 'ally') return 'У вас нет союза с этим игроком';
+  delete state.relations[pairKey(playerId, targetId)];
+  state.grudges[`${targetId}|${playerId}`] = state.time + BOT_PARAMS.grudgeDecaySec; // предательство запоминают надолго
+  const text = `💔 ${me.name} разорвал союз с ${target.name}`;
+  pushEvent(events, state, 'alliance', text, me.countryId, playerId);
+  pushEvent(events, state, 'alliance', text, target.countryId, targetId);
+  return null;
+}
+
+// ---------------- Кампания: 7 миссий ----------------
+
+function missionComplete(state: GameState, player: PlayerState, idx: number): boolean {
+  switch (idx) {
+    case 0: return player.stats.buildingsBuilt >= 1;
+    case 1: return incomeOf(state, player.id).gold >= 12;
+    case 2: return playerRegions(state, player.id).reduce((s, r) => s + armyTotal(r.army), 0) >= 20;
+    case 3: return playerRegions(state, player.id).length >= 3;
+    case 4: return hasBuildingDone(state, player.id, 'port') && hasBuildingDone(state, player.id, 'airbase');
+    case 5: return player.stats.battlesWon >= 1;
+    case 6: return playerRegions(state, player.id).length >= 6;
+    default: return true;
+  }
+}
+
+function checkMissions(state: GameState, events: GameEvent[]): void {
+  for (const p of state.players) {
+    if (p.isBot || !p.alive) continue;
+    while (p.missionIndex < MISSIONS.length && missionComplete(state, p, p.missionIndex)) {
+      const doneIdx = p.missionIndex;
+      p.missionIndex += 1;
+      if (p.missionIndex >= MISSIONS.length) {
+        pushEvent(events, state, 'mission', '🏆 Кампания пройдена! Все 7 миссий выполнены.', p.countryId, p.id);
+      } else {
+        const done = MISSIONS[doneIdx] as { title: string };
+        const next = MISSIONS[p.missionIndex] as { title: string; desc: string };
+        pushEvent(events, state, 'mission',
+          `✅ Миссия выполнена: ${done.title}. Следующая: ${next.title} — ${next.desc}`, p.countryId, p.id);
+      }
+    }
+  }
+}
+
+// ---------------- ИИ ботов (этап 5, спецификация BOTS.md) ----------------
+
+function botArchetype(countryId: string): BotArchetype {
+  const list: BotArchetype[] = ['industrial', 'resource', 'coastal', 'agrarian'];
+  return list[hashStr(countryId) % list.length] as BotArchetype;
+}
+
+function allNeighbors(state: GameState, countryId: string): string[] {
+  return [...(state.graph[countryId] ?? []), ...(state.seaGraph[countryId] ?? [])];
+}
+
+function isBorderRegion(state: GameState, region: RegionState, ownerId: string): boolean {
+  return allNeighbors(state, region.countryId).some((nId) => {
+    const n = state.regions[nId];
+    return Boolean(n && n.ownerId !== ownerId && relationOf(state, ownerId, n.ownerId) !== 'ally');
+  });
+}
+
+function tryBotBuild(state: GameState, bot: PlayerState): void {
+  const regions = playerRegions(state, bot.id);
+  if (regions.length === 0) return;
+  const weights = ARCHETYPE_WEIGHTS[botArchetype(bot.countryId)];
+  const region = regions.reduce(
+    (best, r) => (r.buildings.length < best.buildings.length ? r : best),
+    regions[0] as RegionState,
+  );
+  if (region.buildings.length >= MAX_BUILDINGS_PER_REGION) return;
+  const hasSea = (state.seaGraph[region.countryId] ?? []).length > 0;
+  let bestKind: BuildingKind | null = null;
+  let bestScore = 0;
+  for (const k of BUILDING_ORDER) {
+    const present = region.buildings.filter((b) => b.kind === k).length;
+    if (present >= BUILDING_CAPS[k]) continue;
+    if (k === 'port' && !hasSea) continue;
+    if (bot.gold < BUILDINGS[k].cost) continue;
+    let score = weights[k];
+    if (k === 'oil') score *= isOilRegion(region.countryId) ? 1.6 : 0.45;
+    if (k === 'factory' && region.buildings.some((b) => b.kind === 'oil' && b.done)) score *= 1.2;
+    if (k === 'warIndustry' && region.buildings.some((b) => b.kind === 'factory' && b.done)) score *= 1.15;
+    if (k === 'city') score *= present === 0 ? 1.2 : 0.8;
+    if (score > bestScore) {
+      bestScore = score;
+      bestKind = k;
+    }
+  }
+  if (bestKind) doBuild(state, bot.id, region.countryId, bestKind);
+}
+
+function tryBotDefense(state: GameState, bot: PlayerState): void {
+  const threshold = botArchetype(bot.countryId) === 'agrarian'
+    ? BOT_PARAMS.defenseThresholdAgrarian
+    : BOT_PARAMS.defenseThreshold;
+  const regions = playerRegions(state, bot.id);
+  const ordered = [
+    ...regions.filter((r) => isBorderRegion(state, r, bot.id)),
+    ...regions.filter((r) => !isBorderRegion(state, r, bot.id)),
+  ];
+  for (const region of ordered) {
+    let guard = 0;
+    while (armyTotal(region.army) < threshold && guard < 3) {
+      guard += 1;
+      if (doHire(state, bot.id, region.countryId, 'infantry', 1) !== null) break;
+    }
+    if (region.army.artillery === 0 && rand(state) < 0.2) {
+      doHire(state, bot.id, region.countryId, 'artillery', 1);
+    }
+  }
+}
+
+function tryBotDiplomacy(state: GameState, events: GameEvent[], bot: PlayerState): void {
+  if (state.time < 10) return;
+  for (const human of state.players) {
+    if (human.isBot || !human.alive) continue;
+    if (relationOf(state, bot.id, human.id) !== 'neutral') continue;
+    if (grudgeActive(state, bot.id, human.id)) continue;
+    if (!shareBorder(state, bot.id, human.id)) continue;
+    if (state.offers.some((o) => o.fromId === bot.id && o.toId === human.id)) continue;
+    if (state.time < bot.nextBotOfferAt) continue;
+    state.offers.push({ id: `o${nextId(state)}`, fromId: bot.id, toId: human.id, sentAt: state.time });
+    bot.nextBotOfferAt = state.time + BOT_PARAMS.offerCooldownMinSec + rand(state) * BOT_PARAMS.offerCooldownVarSec;
+    pushEvent(events, state, 'alliance', `🤝 ${bot.name} предлагает союз!`, bot.countryId, human.id);
+    return;
+  }
+}
+
+function tryBotExpand(state: GameState, bot: PlayerState): void {
+  const offensive = state.marches.filter(
+    (m) => m.ownerId === bot.id && !m.returning && m.mode === 'ground',
+  ).length;
+  if (offensive >= BOT_PARAMS.maxConcurrentOffensiveWars) return;
+  let best: { fromId: string; toId: string; kind: UnitKind; count: number; ratio: number } | null = null;
+  for (const from of playerRegions(state, bot.id)) {
+    const atkPow = armyPower(from.army, 'attack');
+    if (atkPow <= 0) continue;
+    for (const nId of allNeighbors(state, from.countryId)) {
+      const target = state.regions[nId];
+      if (!target || target.ownerId === bot.id) continue;
+      const tOwner = getPlayer(state, target.ownerId);
+      if (!tOwner || !tOwner.alive) continue;
+      if (relationOf(state, bot.id, tOwner.id) === 'ally') continue;
+      let need: number;
+      if (!tOwner.isBot) {
+        if (state.time < BOT_PARAMS.gracePeriodSec) continue;
+        need = grudgeActive(state, bot.id, tOwner.id)
+          ? BOT_PARAMS.provokedWarRatio
+          : BOT_PARAMS.unprovokedWarRatioVsHuman;
+      } else {
+        need = BOT_PARAMS.botVsBotWarRatio;
+      }
+      const defPow = armyPower(target.army, 'defense') * (1 + defenseBonusOf(target));
+      const ratio = defPow > 0 ? atkPow / defPow : Number.POSITIVE_INFINITY;
+      if (ratio < need) continue;
+      const path = findPath(state, from.countryId, target.countryId, 'march', bot.id, 'infantry');
+      if (!path) continue;
+      const throughHuman = path.some((id) => {
+        if (id === target.countryId) return false;
+        const o = state.regions[id]?.ownerId;
+        const op = o ? getPlayer(state, o) : undefined;
+        return Boolean(op && !op.isBot);
+      });
+      if (throughHuman) continue;
+      let kind: UnitKind = 'infantry';
+      let kindPower = -1;
+      for (const k of ['infantry', 'tanks', 'artillery'] as UnitKind[]) {
+        const p = from.army[k] * UNITS[k].attack;
+        if (p > kindPower) {
+          kindPower = p;
+          kind = k;
+        }
+      }
+      if (from.army[kind] <= 0) continue;
+      if (!best || ratio > best.ratio) {
+        best = { fromId: from.countryId, toId: target.countryId, kind, count: from.army[kind], ratio };
+      }
+    }
+  }
+  if (best) doMove(state, bot.id, best.fromId, best.toId, best.kind, best.count);
+}
+
+function thinkBot(state: GameState, events: GameEvent[], bot: PlayerState): void {
+  if (playerRegions(state, bot.id).length === 0) return;
+  const resent = Object.keys(state.grudges).some(
+    (k) => k.startsWith(`${bot.id}|`) && grudgeActive(state, bot.id, k.slice(bot.id.length + 1)),
+  );
+  if (resent) {
+    tryBotDefense(state, bot);
+    tryBotExpand(state, bot);
+    return;
+  }
+  const roll = rand(state);
+  if (roll < BOT_PARAMS.infraWeight) tryBotBuild(state, bot);
+  else if (roll < BOT_PARAMS.infraWeight + BOT_PARAMS.diplomacyWeight) tryBotDiplomacy(state, events, bot);
+  else if (roll < BOT_PARAMS.infraWeight + BOT_PARAMS.diplomacyWeight + BOT_PARAMS.defenseWeight) {
+    tryBotDefense(state, bot);
+  } else {
+    tryBotExpand(state, bot);
+  }
+}
+
+function runBotAi(state: GameState, events: GameEvent[]): void {
+  if (state.time - state.lastBotThink < BOT_PARAMS.thinkIntervalSec) return;
+  state.lastBotThink = state.time;
+  for (const p of state.players) {
+    if (p.isBot && p.alive) thinkBot(state, events, p);
+  }
 }
 
 // ---------------- tick / applyAction ----------------
@@ -602,6 +985,11 @@ export function tick(prev: GameState, dt: number): TickResult {
   // Марши, бои и захваты
   processMarches(state, events, dt);
 
+  // Дипломатия (истечения), ИИ ботов, миссии кампании
+  cleanupDiplomacy(state);
+  runBotAi(state, events);
+  checkMissions(state, events);
+
   return { state, events };
 }
 
@@ -625,6 +1013,15 @@ export function applyAction(prev: GameState, action: PlayerAction): ActionResult
       break;
     case 'shell':
       error = doShell(state, events, action.playerId, action.fromId, action.toId, action.count);
+      break;
+    case 'proposeAlliance':
+      error = doProposeAlliance(state, events, action.playerId, action.targetId);
+      break;
+    case 'respondAlliance':
+      error = doRespondAlliance(state, events, action.playerId, action.offerId, action.accept);
+      break;
+    case 'breakAlliance':
+      error = doBreakAlliance(state, events, action.playerId, action.targetId);
       break;
   }
 

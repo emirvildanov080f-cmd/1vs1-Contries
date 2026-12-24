@@ -298,3 +298,21 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   background: #162636; border: 1px solid var(--line); color: var(--text);
   font-size: 1rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
 }
+
+/* ---------- Этап 5: дипломатия и миссии ---------- */
+.mission-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42vw; }
+.offers {
+  position: absolute; top: calc(196px + env(safe-area-inset-top)); left: 10px; z-index: 36;
+  display: flex; flex-direction: column; gap: 8px; max-width: min(78vw, 400px);
+}
+.offer-card {
+  padding: 12px 14px; border-radius: 14px;
+  background: rgba(14, 24, 38, 0.97); border: 1px solid #2fae6e;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  animation: cardin 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.offer-text { font-size: 0.98rem; margin-bottom: 10px; }
+.offer-btns { display: flex; gap: 8px; }
+.offer-btns .mini-btn { flex: 1; }
+.panel-wide { margin-top: 12px; }
+.btn-ghost.danger { border-color: #d95f4b; color: #ffd9d2; }
