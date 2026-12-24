@@ -118,3 +118,27 @@ describe('engine stage 2: economy, buildings, hiring', () => {
     expect(s1).not.toBe(s0);
   });
 });
+
+describe('island nations start with a developed fleet', () => {
+  const ISLANDS: CountryData[] = [
+    { id: 'isl', name: 'Isle', nameRu: 'Остров', path: '', capital: { x: 0, y: 0 }, neighbors: [], seaNeighbors: ['main'] },
+    { id: 'main', name: 'Mainland', nameRu: 'Материк', path: '', capital: { x: 5, y: 0 }, neighbors: [], seaNeighbors: ['isl'] },
+    { id: 'land', name: 'Landia', nameRu: 'Земля', path: '', capital: { x: 9, y: 0 }, neighbors: ['main'], seaNeighbors: [] },
+  ];
+
+  it('sea-only countries get a ready port, +4 infantry and +400 gold', () => {
+    const s = createGame({
+      countries: ISLANDS,
+      humans: [{ id: 'human-1', name: 'Игрок', countryId: 'isl' }],
+      seed: 5,
+    });
+    expect(s.regions['isl']!.buildings.some((b) => b.kind === 'port' && b.done)).toBe(true);
+    expect(s.regions['isl']!.army.infantry).toBe(8); // 4 стартовых + 4 флотских
+    expect(getPlayer(s, 'human-1')!.gold).toBe(1300); // 900 + 400
+    // бот-остров — тоже с портом и запасом
+    expect(s.regions['main']!.buildings.some((b) => b.kind === 'port' && b.done)).toBe(true);
+    expect((getPlayer(s, 'bot-main')!.gold ?? 0)).toBeGreaterThanOrEqual(1000);
+    // сухопутная страна без моря флот не получает
+    expect(s.regions['land']!.buildings).toHaveLength(0);
+  });
+});

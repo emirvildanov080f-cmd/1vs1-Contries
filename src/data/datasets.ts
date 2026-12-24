@@ -17,3 +17,8 @@ export function countriesForScope(scope: MapScope): CountryData[] {
 export function byIdForScope(scope: MapScope): Map<string, CountryData> {
   return scope === 'europe' ? EUROPE_BY_ID : WORLD_BY_ID;
 }
+
+/** Играбельна любая страна с сухопутными или морскими соседями (островные — с флотом с старта). */
+export function isPlayableCountry(c: CountryData): boolean {
+  return c.neighbors.length > 0 || c.seaNeighbors.length > 0;
+}

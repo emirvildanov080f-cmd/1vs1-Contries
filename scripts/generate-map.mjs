@@ -4,7 +4,7 @@
 // Алгоритм (этап 3):
 //  1) Упрощение полигонов Ramer–Douglas–Peucker (ε адаптивный по датасету).
 //  2) Сгущение границ шагом ~0.3° + пространственный хеш (ячейка 0.35°):
-//     страны с точками ближе ~0.42° — соседи (суша), ≤2.2° — морские соседи.
+//     страны с точками ближе ~0.42° — соседи (суша), зазор ≤3.2° — морские соседи.
 //  3) Столица = центроид крупнейшего полигона.
 // Соседство нигде не захардкожено. Европа = страны, у которых есть точки в bbox.
 import fs from 'node:fs';
@@ -167,76 +167,120 @@ function build(eps, scope) {
   }
 
   // Граф смежности: densify + пространственный хеш (внутри датасета)
+  const densify = (ring, step) => {
+    const pts = [];
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(segLen / step));
+      for (let s2 = 0; s2 < steps; s2++) {
+        pts.push([a[0] + ((b[0] - a[0]) * s2) / steps, a[1] + ((b[1] - a[1]) * s2) / steps]);
+      }
+    }
+    return pts;
+  };
+  const pairKeyOf = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  // Суша: мелкий хеш 0.35°, поиск ±2 ячейки, порог 0.42°
   const CELL = 0.35;
   const hash = new Map();
   const key = (x, y) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
   for (const c of countries) {
-    for (const ring of c._rings) {
-      for (let i = 0; i < ring.length; i++) {
-        const a = ring[i], b = ring[(i + 1) % ring.length];
-        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        const steps = Math.max(1, Math.ceil(segLen / 0.3));
-        for (let s = 0; s < steps; s++) {
-          const x = a[0] + ((b[0] - a[0]) * s) / steps;
-          const y = a[1] + ((b[1] - a[1]) * s) / steps;
-          const k = key(x, y);
-          if (!hash.has(k)) hash.set(k, []);
-          hash.get(k).push({ id: c.id, x, y });
+    c._landPts = [];
+    for (const ring of c._rings) c._landPts.push(...densify(ring, 0.3));
+    for (const [x, y] of c._landPts) {
+      const k = key(x, y);
+      if (!hash.has(k)) hash.set(k, []);
+      hash.get(k).push({ id: c.id, x, y });
+    }
+  }
+  const landPairs = new Set();
+  for (const c of countries) {
+    for (const [x, y] of c._landPts) {
+      const cxk = Math.floor(x / CELL), cyk = Math.floor(y / CELL);
+      for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
+        const cell = hash.get(`${cxk + dx},${cyk + dy}`);
+        if (!cell) continue;
+        for (const p of cell) {
+          if (p.id === c.id) continue;
+          if (Math.hypot(p.x - x, p.y - y) <= 0.42) landPairs.add(pairKeyOf(c.id, p.id));
         }
       }
     }
   }
-  const landPairs = new Map(), seaPairs = new Map();
-  const bump = (map, a, b) => {
-    const k = a < b ? `${a}|${b}` : `${b}|${a}`;
-    map.set(k, (map.get(k) ?? 0) + 1);
-  };
+  // Море: грубый хеш 1.5° (иначе соседи-1 ячейки физически не дотягиваются до порога 2.2°),
+  // минимальная дистанция границ в (0.42°, 3.2°] и дистанция столиц ≤30° — морские соседи.
+  const SEA_CELL = 1.5, SEA_RANGE = 3, SEA_MAX = 3.2;
+  const seaHash = new Map();
+  const seaKey = (x, y) => `${Math.floor(x / SEA_CELL)},${Math.floor(y / SEA_CELL)}`;
   for (const c of countries) {
-    const seen = new Set();
-    for (const ring of c._rings) {
-      for (let i = 0; i < ring.length; i++) {
-        const a = ring[i], b = ring[(i + 1) % ring.length];
-        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        const steps = Math.max(1, Math.ceil(segLen / 0.3));
-        for (let s = 0; s < steps; s++) {
-          const x = a[0] + ((b[0] - a[0]) * s) / steps;
-          const y = a[1] + ((b[1] - a[1]) * s) / steps;
-          const cxk = Math.floor(x / CELL), cyk = Math.floor(y / CELL);
-          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-            const cell = hash.get(`${cxk + dx},${cyk + dy}`);
-            if (!cell) continue;
-            for (const p of cell) {
-              if (p.id === c.id) continue;
-              const d = Math.hypot(p.x - x, p.y - y);
-              if (d <= 0.42) {
-                const pk = c.id < p.id ? `${c.id}|${p.id}` : `${p.id}|${c.id}`;
-                if (!seen.has(pk)) { seen.add(pk); bump(landPairs, c.id, p.id); }
-              } else if (d <= 2.2) {
-                bump(seaPairs, c.id, p.id);
-              }
-            }
-          }
+    c._seaPts = [];
+    for (const ring of c._rings) c._seaPts.push(...densify(ring, 0.75));
+    for (const [x, y] of c._seaPts) {
+      const k = seaKey(x, y);
+      if (!seaHash.has(k)) seaHash.set(k, []);
+      seaHash.get(k).push({ id: c.id, x, y });
+    }
+  }
+  const seaBest = new Map(); // пара -> {min, cnt}
+  for (const c of countries) {
+    for (const [x, y] of c._seaPts) {
+      const cxk = Math.floor(x / SEA_CELL), cyk = Math.floor(y / SEA_CELL);
+      for (let dx = -SEA_RANGE; dx <= SEA_RANGE; dx++) for (let dy = -SEA_RANGE; dy <= SEA_RANGE; dy++) {
+        const cell = seaHash.get(`${cxk + dx},${cyk + dy}`);
+        if (!cell) continue;
+        for (const p of cell) {
+          if (p.id === c.id) continue;
+          const d = Math.hypot(p.x - x, p.y - y);
+          if (d > SEA_MAX) continue;
+          const pk = pairKeyOf(c.id, p.id);
+          const cur = seaBest.get(pk);
+          if (!cur) seaBest.set(pk, { min: d, cnt: 1 });
+          else { if (d < cur.min) cur.min = d; cur.cnt += 1; }
         }
       }
     }
   }
   const byId = new Map(countries.map((c) => [c.id, c]));
   for (const c of countries) { c.neighbors = []; c.seaNeighbors = []; }
-  for (const k of landPairs.keys()) {
+  for (const k of landPairs) {
     const [a, b] = k.split('|');
     byId.get(a)?.neighbors.push(b); byId.get(b)?.neighbors.push(a);
   }
-  for (const [k, cnt] of seaPairs.entries()) {
-    const [a, b] = k.split('|');
+  // Анклавы (столица страны внутри полигона соседа, напр. Лесото в ЮАР) — это суша, не море
+  const pointInRing = (x, y, ring) => {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  const capitalLonLat = (c) => [c.capital.x, -c.capital.y];
+  for (const [k, info] of seaBest.entries()) {
     if (landPairs.has(k)) continue;
+    {
+      const [a, b] = k.split('|');
+      const ca = byId.get(a), cb = byId.get(b);
+      if (ca && cb) {
+        const [ax, ay] = capitalLonLat(ca), [bx, by] = capitalLonLat(cb);
+        const enclave = cb._rings.some((r) => pointInRing(ax, ay, r)) || ca._rings.some((r) => pointInRing(bx, by, r));
+        if (enclave) {
+          landPairs.add(k);
+          ca.neighbors.push(b); cb.neighbors.push(a);
+          continue;
+        }
+      }
+    }
+    if (info.min <= 0.42 || info.cnt < 2) continue;
+    const [a, b] = k.split('|');
     const ca = byId.get(a), cb = byId.get(b);
     if (!ca || !cb) continue;
-    if (Math.hypot(ca.capital.x - cb.capital.x, ca.capital.y - cb.capital.y) > 18) continue;
-    if (cnt >= 2) { ca.seaNeighbors.push(b); cb.seaNeighbors.push(a); }
+    if (Math.hypot(ca.capital.x - cb.capital.x, ca.capital.y - cb.capital.y) > 30) continue;
+    ca.seaNeighbors.push(b); cb.seaNeighbors.push(a);
   }
   for (const c of countries) {
     c.neighbors.sort(); c.seaNeighbors.sort();
-    delete c._rings;
+    delete c._rings; delete c._landPts; delete c._seaPts;
   }
   return countries;
 }

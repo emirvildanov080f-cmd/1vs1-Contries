@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { CountryData } from '../engine/types';
 import type { MapScope } from '../data/datasets';
+import { makeT, type TFn } from '../i18n';
 
 interface Camera {
   k: number;
@@ -18,7 +19,11 @@ export interface MapBoardProps {
   /** переопределение заливок по владельцам (игровой режим); null — расцветка выбора страны */
   fills?: Readonly<Record<string, string>> | null;
   /** слой поверх карты внутри камеры (армии, марши); получает текущий масштаб uiK */
-  overlay?: ((uiK: number) => ReactNode) | null;
+  overlay?: ((uiK: number, lonScale: number) => ReactNode) | null;
+  /** переводчик aria-подписей (по умолчанию RU) */
+  t?: TFn;
+  /** локализованное название страны для подписи выбранной (по умолчанию nameRu) */
+  countryName?: (c: CountryData) => string;
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
@@ -78,12 +83,18 @@ const CountryPaths = memo(
 
 interface PointerInfo { x: number; y: number }
 
-const SCOPE_VIEW: Record<MapScope, { centerLon: number; centerLat: number; spanLon: number; spanLat: number }> = {
-  europe: { centerLon: 12, centerLat: 52, spanLon: 78, spanLat: 40 },
-  world: { centerLon: 8, centerLat: 20, spanLon: 385, spanLat: 195 },
+// lonScale — поправка на широту (cos): без неё страны выглядят растянутыми по горизонтали,
+// особенно в Европе. Камера: screenX = cam.x + lon * k * lonScale, screenY = cam.y + (-lat) * k.
+const SCOPE_VIEW: Record<MapScope, { centerLon: number; centerLat: number; spanLon: number; spanLat: number; lonScale: number }> = {
+  europe: { centerLon: 12, centerLat: 52, spanLon: 78, spanLat: 40, lonScale: 0.62 },
+  world: { centerLon: 8, centerLat: 20, spanLon: 385, spanLat: 195, lonScale: 0.94 },
 };
 
-export default function MapBoard({ countries, scope, selectedId, unavailableIds, onSelectCountry, fills = null, overlay = null }: MapBoardProps) {
+const RU_T: TFn = makeT('ru');
+
+export default function MapBoard({ countries, scope, selectedId, unavailableIds, onSelectCountry, fills = null, overlay = null, t, countryName }: MapBoardProps) {
+  const tLocal: TFn = t ?? RU_T;
+  const nameOf = (c: CountryData): string => (countryName ? countryName(c) : c.nameRu);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const camGRef = useRef<SVGGElement | null>(null);
   const pointersRef = useRef<Map<number, PointerInfo>>(new Map());
@@ -101,8 +112,8 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
     const w = typeof window !== 'undefined' ? window.innerWidth : 400;
     const h = typeof window !== 'undefined' ? window.innerHeight : 700;
     const view = SCOPE_VIEW.europe;
-    const k = clamp(Math.min(w / view.spanLon, h / view.spanLat), 0.6, 30);
-    return { k, x: w / 2 + view.centerLon * k, y: h / 2 + view.centerLat * k };
+    const k = clamp(Math.min(w / (view.spanLon * view.lonScale), h / view.spanLat), 0.6, 30);
+    return { k, x: w / 2 - view.centerLon * view.lonScale * k, y: h / 2 + view.centerLat * k };
   })());
   const [uiK, setUiK] = useState<number>(camRef.current.k);
   const uiKRef = useRef<number>(camRef.current.k);
@@ -110,7 +121,8 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
 
   const clampCam = (c: Camera, w: number, h: number): Camera => {
     const k = clamp(c.k, 0.5, 60);
-    const x = clamp(c.x, w - 60 - 180 * k, 60 + 180 * k);
+    const ls = SCOPE_VIEW[scope].lonScale;
+    const x = clamp(c.x, w - 60 - 180 * k * ls, 60 + 180 * k * ls);
     const y = clamp(c.y, h - 60 - 90 * k, 60 + 90 * k);
     return { k, x, y };
   };
@@ -118,13 +130,13 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
   const applyCam = useCallback((c: Camera): void => {
     camRef.current = c;
     const g = camGRef.current;
-    if (g) g.style.transform = `translate(${c.x}px, ${c.y}px) scale(${c.k})`;
+    if (g) g.style.transform = `translate(${c.x}px, ${c.y}px) scale(${c.k * SCOPE_VIEW[scope].lonScale}, ${c.k})`;
     const bucket = Math.pow(2, Math.round(Math.log2(Math.max(c.k, 0.01)) * 2) / 2);
     if (Math.abs(bucket - uiKRef.current) / uiKRef.current > 0.01) {
       uiKRef.current = bucket;
       setUiK(bucket);
     }
-  }, []);
+  }, [scope]);
 
   const animateCameraTo = useCallback((target: Camera): void => {
     const el = wrapRef.current;
@@ -153,8 +165,8 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const view = SCOPE_VIEW[scope];
-    const k = clamp(Math.min(rect.width / view.spanLon, rect.height / view.spanLat), 0.5, 30);
-    applyCam({ k, x: rect.width / 2 + view.centerLon * k, y: rect.height / 2 + view.centerLat * k });
+    const k = clamp(Math.min(rect.width / (view.spanLon * view.lonScale), rect.height / view.spanLat), 0.5, 30);
+    applyCam({ k, x: rect.width / 2 - view.centerLon * view.lonScale * k, y: rect.height / 2 + view.centerLat * k });
   }, [applyCam, scope]);
 
   useLayoutEffect(() => {
@@ -168,9 +180,10 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
     const rect = el.getBoundingClientRect();
     const c = camRef.current;
     const nk = clamp(c.k * factor, 0.5, 60);
-    const wx = (sx - c.x) / c.k;
+    const ls = SCOPE_VIEW[scope].lonScale;
+    const wx = (sx - c.x) / (c.k * ls);
     const wy = (sy - c.y) / c.k;
-    const target = { k: nk, x: sx - wx * nk, y: sy - wy * nk };
+    const target = { k: nk, x: sx - wx * nk * ls, y: sy - wy * nk };
     if (animate) animateCameraTo(target);
     else applyCam(clampCam(target, rect.width, rect.height));
   }, [animateCameraTo, applyCam]);
@@ -211,9 +224,10 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
       if (lastMid && lastDistRef.current > 0) {
         const c = camRef.current;
         const nk = clamp(c.k * (dist / lastDistRef.current), 0.5, 60);
-        const wx = (lastMid.x - c.x) / c.k;
+        const ls = SCOPE_VIEW[scope].lonScale;
+        const wx = (lastMid.x - c.x) / (c.k * ls);
         const wy = (lastMid.y - c.y) / c.k;
-        applyCam(clampCam({ k: nk, x: mid.x - wx * nk, y: mid.y - wy * nk }, rect.width, rect.height));
+        applyCam(clampCam({ k: nk, x: mid.x - wx * nk * ls, y: mid.y - wy * nk }, rect.width, rect.height));
         movedRef.current += Math.abs(mid.x - lastMid.x) + Math.abs(mid.y - lastMid.y) + Math.abs(dist - lastDistRef.current);
       }
       lastMidRef.current = mid;
@@ -248,7 +262,7 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
       onPointerCancel={endPointer}
       onWheel={onWheel}
     >
-      <svg className="map-svg" width="100%" height="100%" aria-label="Карта для выбора страны">
+      <svg className="map-svg" width="100%" height="100%" aria-label={tLocal('map.label')}>
         <defs>
           <pattern id="unavail-pattern" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="5" height="5" fill="#2c3540" />
@@ -270,9 +284,12 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
               <circle key={`cap-${c.id}`} cx={c.capital.x} cy={c.capital.y} r={dotR} fill="#0a0f16" opacity={0.45} />
             ))}
           </g>
-          {overlay ? overlay(uiK) : null}
+          {overlay ? overlay(uiK, SCOPE_VIEW[scope].lonScale) : null}
           {selectedCountry && !fills && (
-            <g pointerEvents="none">
+            <g
+              pointerEvents="none"
+              transform={`translate(${selectedCountry.capital.x} ${selectedCountry.capital.y}) scale(${1 / SCOPE_VIEW[scope].lonScale} 1) translate(${-selectedCountry.capital.x} ${-selectedCountry.capital.y})`}
+            >
               <circle cx={selectedCountry.capital.x} cy={selectedCountry.capital.y} r={dotR * 1.6} fill="#ffd75e" stroke="#0a0f16" strokeWidth={0.14} />
               <text
                 x={selectedCountry.capital.x}
@@ -285,27 +302,27 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
                 paintOrder="stroke"
                 className="map-label"
               >
-                {selectedCountry.nameRu}
+                {nameOf(selectedCountry)}
               </text>
             </g>
           )}
         </g>
       </svg>
       <div className="map-controls">
-        <button type="button" className="map-ctrl-btn" aria-label="Приблизить" onClick={(): void => {
+        <button type="button" className="map-ctrl-btn" aria-label={tLocal('map.zoomIn')} onClick={(): void => {
           const el = wrapRef.current; if (!el) return;
           const r = el.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1.4, true);
         }}>+</button>
-        <button type="button" className="map-ctrl-btn" aria-label="Отдалить" onClick={(): void => {
+        <button type="button" className="map-ctrl-btn" aria-label={tLocal('map.zoomOut')} onClick={(): void => {
           const el = wrapRef.current; if (!el) return;
           const r = el.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1 / 1.4, true);
         }}>−</button>
-        <button type="button" className="map-ctrl-btn" aria-label="Сбросить вид" onClick={(): void => {
+        <button type="button" className="map-ctrl-btn" aria-label={tLocal('map.home')} onClick={(): void => {
           const el = wrapRef.current; if (!el) return;
           const rect = el.getBoundingClientRect();
           const view = SCOPE_VIEW[scope];
-          const k = clamp(Math.min(rect.width / view.spanLon, rect.height / view.spanLat), 0.5, 30);
-          animateCameraTo({ k, x: rect.width / 2 + view.centerLon * k, y: rect.height / 2 + view.centerLat * k });
+          const k = clamp(Math.min(rect.width / (view.spanLon * view.lonScale), rect.height / view.spanLat), 0.5, 30);
+          animateCameraTo({ k, x: rect.width / 2 - view.centerLon * view.lonScale * k, y: rect.height / 2 + view.centerLat * k });
         }}>⌂</button>
       </div>
     </div>

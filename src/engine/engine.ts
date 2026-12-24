@@ -337,6 +337,14 @@ export function createGame(opts: CreateGameOptions): GameState {
       });
     }
     regions[c.id] = { countryId: c.id, ownerId, buildings: [], army };
+    // Островная держава без сухопутных соседей: развитый флот с старта — готовый порт,
+    // усиленная армия и запас золота (иначе морская игра не стартует)
+    if (c.neighbors.length === 0 && c.seaNeighbors.length > 0) {
+      regions[c.id]!.buildings.push({ id: `b${nextId(rngHolder)}`, kind: 'port', done: true, progress: 1 });
+      regions[c.id]!.army.infantry += 4;
+      const pl = players[players.length - 1] as PlayerState;
+      pl.gold += 400;
+    }
   }
   const countryNames: Record<string, string> = {};
   const graph: Record<string, string[]> = {};
