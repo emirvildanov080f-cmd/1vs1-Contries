@@ -1,0 +1,14 @@
+# Бесплатный деплой релей-сервера на Render (https://render.com):
+# New Web Service -> подключите этот репозиторий -> платформа подхватит этот файл.
+# После деплоя адрес сервера будет вида wss://1vs1-relay.onrender.com — его и вводят игроки в поле «Адрес релей-сервера» в игре.
+services:
+  - type: web
+    name: 1vs1-relay
+    runtime: node
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node server.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
