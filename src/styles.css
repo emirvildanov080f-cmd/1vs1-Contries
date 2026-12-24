@@ -432,3 +432,35 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   font-weight: 800; font-size: 0.95rem; cursor: pointer; touch-action: manipulation;
 }
 .panel-tabs button.active { background: var(--gold); color: var(--gold-dark); border-color: #8a6a1c; }
+
+/* ---------- Настройки и выбор языка ---------- */
+.picker-right { display: flex; gap: 8px; align-items: flex-start; pointer-events: none; }
+.picker-right .scope-switch, .picker-right .settings-gear { pointer-events: auto; }
+.settings-gear {
+  width: 44px; height: 44px; flex: none; border-radius: 999px; font-size: 1.15rem;
+  background: rgba(9, 16, 26, 0.92); border: 1px solid var(--line); color: var(--text);
+  cursor: pointer; touch-action: manipulation;
+}
+.settings-gear:active { transform: translateY(1px); }
+.settings-backdrop {
+  position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+  background: rgba(4, 8, 14, 0.62); padding: 16px;
+}
+.settings-card {
+  width: min(92vw, 380px); padding: 18px; border-radius: 18px;
+  background: rgba(14, 24, 38, 0.98); border: 1px solid var(--line);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  animation: cardin 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.settings-card h2 { margin: 0 0 10px; font-size: 1.25rem; }
+.settings-label { color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.lang-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+.lang-switch button {
+  min-height: 52px; border-radius: 12px; background: #162636; border: 1px solid var(--line);
+  color: var(--text); font-weight: 800; font-size: 1rem; cursor: pointer; touch-action: manipulation;
+}
+.lang-switch button.active { background: var(--gold); color: var(--gold-dark); border-color: #8a6a1c; }
+@media (max-width: 520px) {
+  .picker-shapes, .version-chip { display: none; }
+  .scope-switch button { padding: 8px 10px; font-size: 0.85rem; }
+}

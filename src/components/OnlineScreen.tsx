@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import MapBoard from './MapBoard';
 import GameScreen, { type GameControlRef, type RemoteSnapshot } from './GameScreen';
-import { countriesForScope, type MapScope } from '../data/datasets';
+import { countriesForScope, isPlayableCountry, type MapScope } from '../data/datasets';
+import {
+  countryDisplayName, countryNameSwapMap, loadLang, localizeEngineText,
+  makeT, saveLang, type Lang, type TKey,
+} from '../i18n';
+import SettingsModal from './SettingsModal';
 import { createGame } from '../engine/engine';
-import type { GameEvent, GameState, PlayerAction } from '../engine/types';
+import type { CountryData, GameEvent, GameState, PlayerAction } from '../engine/types';
 import {
   areAdjacentCountries, DEFAULT_RELAY_URL, generateRoomCode, normalizeRelayUrl,
   RELAY_URL_STORAGE_KEY, type NetMessage,
@@ -12,6 +17,9 @@ import { RelayClient, type RelayCallbacks } from '../net/relay';
 
 type Phase = 'setup' | 'waitingGuest' | 'guestPick' | 'waitingStart' | 'playing';
 type ConnState = 'off' | 'connecting' | 'on';
+
+/** Текст статуса/баннера: ключ словаря (локализуется при рендере) или сырая строка релея/хоста (переводится движком) */
+type UiText = { key: TKey; params?: Record<string, string | number> } | { text: string };
 
 interface PlayingInfo {
   mode: 'host' | 'guest';
@@ -27,6 +35,8 @@ interface GuestLobby {
 
 interface OnlineScreenProps {
   onExit(): void;
+  lang?: Lang;
+  onLangChange?: (lang: Lang) => void;
 }
 
 function readStoredUrl(): string {
@@ -37,7 +47,27 @@ function readStoredUrl(): string {
   }
 }
 
-export default function OnlineScreen({ onExit }: OnlineScreenProps) {
+export default function OnlineScreen({ onExit, lang: langProp, onLangChange: onLangChangeProp }: OnlineScreenProps) {
+  const [innerLang, setInnerLang] = useState<Lang>(() => loadLang());
+  const lang: Lang = langProp ?? innerLang;
+  const changeLang = useCallback((next: Lang): void => {
+    if (onLangChangeProp) onLangChangeProp(next);
+    else {
+      setInnerLang(next);
+      saveLang(next);
+    }
+  }, [onLangChangeProp]);
+  const t = useMemo(() => makeT(lang), [lang]);
+  const cName = useCallback((c: CountryData): string => countryDisplayName(c, lang), [lang]);
+  const allSwap = useMemo(
+    () => countryNameSwapMap([...countriesForScope('europe'), ...countriesForScope('world')]),
+    [],
+  );
+  const renderUi = (x: UiText | null): string => {
+    if (!x) return '';
+    return 'key' in x ? t(x.key, x.params) : localizeEngineText(x.text, lang, allSwap);
+  };
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [tab, setTab] = useState<'host' | 'guest'>('host');
   const [serverUrl, setServerUrl] = useState<string>(readStoredUrl);
   const [scope, setScope] = useState<MapScope>('europe');
@@ -46,8 +76,8 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
   const [myCode, setMyCode] = useState('');
   const [phase, setPhase] = useState<Phase>('setup');
   const [connState, setConnState] = useState<ConnState>('off');
-  const [status, setStatus] = useState('');
-  const [banner, setBanner] = useState<string | null>(null);
+  const [status, setStatus] = useState<UiText | null>(null);
+  const [banner, setBanner] = useState<UiText | null>(null);
   const [guestLobby, setGuestLobby] = useState<GuestLobby | null>(null);
   const [guestCountryId, setGuestCountryId] = useState<string | null>(null);
   const [playing, setPlaying] = useState<PlayingInfo | null>(null);
@@ -80,7 +110,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
     callbacksRef.current = {
       onOpen: () => {
         setConnState('on');
-        setStatus('Подключено к релей-серверу');
+        setStatus({ key: 'st.connected' });
         const client = clientRef.current;
         if (!client) return;
         if (pendingRef.current === 'host') client.host(myCodeRef.current);
@@ -90,11 +120,11 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
       onHosted: () => {
         setPhase('waitingGuest');
         setBanner(null);
-        setStatus('Комната создана! Сообщите код другу — и ждите его подключения.');
+        setStatus({ key: 'st.hosted' });
       },
       onJoined: () => {
         setBanner(null);
-        setStatus('Вы в комнате у хоста. Ждём параметры матча…');
+        setStatus({ key: 'st.joined' });
       },
       onPeerJoined: () => {
         const client = clientRef.current;
@@ -104,20 +134,20 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
           scope: ctxRef.current.scope,
           hostCountryId: ctxRef.current.hostCountryId,
         } satisfies NetMessage);
-        setStatus('Гость подключился! Ждём его выбор соседней страны…');
+        setStatus({ key: 'st.peerJoined' });
       },
       onPeerLeft: () => {
         notice('⚠️ Второй игрок отключился', 'warn');
-        setStatus('Второй игрок отключился. Матч заморожен на стороне гостя; хост может продолжать с ботами.');
+        setStatus({ key: 'st.peerLeft' });
       },
       onError: (text) => {
         if (playingRef.current) notice(text, 'bad');
-        else setBanner(text);
+        else setBanner({ text });
       },
       onClose: (reason) => {
         setConnState('off');
         if (playingRef.current) notice(reason, 'warn');
-        else setBanner(reason);
+        else setBanner({ text: reason });
       },
       onMessage: (data) => {
         if (!data || typeof data !== 'object' || !('t' in data)) return;
@@ -129,10 +159,10 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
             setGuestCountryId(null);
             setBanner(null);
             setPhase('guestPick');
-            setStatus('Хост ждёт выбор вашей страны на карте');
+            setStatus({ key: 'st.lobbySent' });
             break;
           case 'lobbyError':
-            setBanner(msg.text);
+            setBanner({ text: msg.text });
             setPhase('guestPick');
             setGuestCountryId(null);
             break;
@@ -166,7 +196,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
             playingRef.current = info;
             setPlaying(info);
             setPhase('playing');
-            setStatus('Матч идёт');
+            setStatus({ key: 'st.matchStarted' });
             break;
           }
           case 'start':
@@ -185,7 +215,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
               playingRef.current = info;
               setPlaying(info);
               setPhase('playing');
-              setStatus('Матч идёт');
+              setStatus({ key: 'st.matchStarted' });
             }
             break;
           }
@@ -224,7 +254,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
     try {
       url = normalizeRelayUrl(serverUrl);
     } catch (e) {
-      setBanner(e instanceof Error ? e.message : 'Некорректный адрес сервера');
+      setBanner({ text: e instanceof Error ? e.message : 'Некорректный адрес сервера' });
       return;
     }
     try {
@@ -246,7 +276,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
       return;
     }
     setConnState('connecting');
-    setStatus('Подключаемся к серверу… Бесплатный Render может просыпаться до 60 секунд.');
+    setStatus({ key: 'st.connecting' });
     client.connect(url);
   }, [serverUrl]);
 
@@ -260,7 +290,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
   const joinByCode = useCallback(() => {
     const code = codeInput.trim().toUpperCase();
     if (code.length < 4) {
-      setBanner('Введите код комнаты от хоста (6 символов).');
+      setBanner({ key: 'err.enterCode' });
       return;
     }
     joinCodeRef.current = code;
@@ -272,7 +302,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
     clientRef.current?.send({ t: 'hello', countryId: guestCountryId, name: 'Вы' } satisfies NetMessage);
     setBanner(null);
     setPhase('waitingStart');
-    setStatus('Страна выбрана. Ждём старт матча от хоста…');
+    setStatus({ key: 'st.waitingStart' });
   }, [guestCountryId]);
 
   const hostBroadcast = useCallback((state: GameState, events: GameEvent[]) => {
@@ -302,13 +332,13 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
     setConnState('off');
     setBanner(null);
     setPhase('setup');
-    setStatus('');
+    setStatus(null);
   }, []);
 
   // --- Подбор стран на картах лобби ---
   const hostCountries = useMemo(() => countriesForScope(scope), [scope]);
   const hostUnavailable = useMemo(
-    () => new Set(hostCountries.filter((c) => c.neighbors.length < 2).map((c) => c.id)),
+    () => new Set(hostCountries.filter((c) => !isPlayableCountry(c)).map((c) => c.id)),
     [hostCountries],
   );
 
@@ -349,6 +379,8 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
         onAction={playing.mode === 'guest' ? guestAction : undefined}
         onCommit={playing.mode === 'host' ? hostBroadcast : undefined}
         controlRef={playing.mode === 'host' ? controlRef : undefined}
+        lang={lang}
+        onLangChange={changeLang}
       />
     );
   }
@@ -356,17 +388,26 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
   return (
     <main className="online-screen">
       <header className="online-head">
-        <button type="button" className="hud-icon-btn" aria-label="Назад к выбору страны" onClick={onExit}>🏠</button>
+        <button type="button" className="hud-icon-btn" aria-label={t('online.back')} onClick={onExit}>🏠</button>
         <div className="online-title">
-          <b>🌐 Онлайн-матч</b>
+          <b>{t('online.title')}</b>
           <span className={`conn-chip ${connState}`}>
-            ● {connState === 'on' ? 'онлайн' : connState === 'connecting' ? 'подключение…' : 'нет подключения'}
+            {connState === 'on' ? t('conn.on') : connState === 'connecting' ? t('conn.connecting') : t('conn.off')}
           </span>
         </div>
+        <button
+          type="button"
+          className="hud-icon-btn"
+          style={{ marginLeft: 'auto' }}
+          aria-label={t('settings.title')}
+          onClick={(): void => setSettingsOpen(true)}
+        >
+          ⚙️
+        </button>
       </header>
 
       <div className="online-server">
-        <label className="online-label" htmlFor="relay-url">Адрес релей-сервера</label>
+        <label className="online-label" htmlFor="relay-url">{t('online.serverLabel')}</label>
         <input
           id="relay-url"
           className="online-input"
@@ -378,18 +419,15 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
           onChange={(e): void => setServerUrl(e.target.value)}
           placeholder="wss://1vs1-relay.onrender.com"
         />
-        <p className="online-hint">
-          Для локальной сети после <code>npm run server</code>: <code>ws://192.168.1.10:8787</code>.
-          Бесплатный Render засыпает без нагрузки — первый коннект может подождать до 60 с.
-        </p>
+        <p className="online-hint">{t('online.hint')}</p>
       </div>
 
-      {banner && <div className="online-banner" role="alert">{banner}</div>}
-      {status && <div className="online-status">{status}</div>}
+      {banner && <div className="online-banner" role="alert">{renderUi(banner)}</div>}
+      {status && <div className="online-status">{renderUi(status)}</div>}
 
       {phase === 'setup' && (
         <>
-          <div className="lobby-tabs" role="tablist" aria-label="Режим">
+          <div className="lobby-tabs" role="tablist" aria-label={t('online.modeAria')}>
             <button
               type="button"
               role="tab"
@@ -397,7 +435,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
               className={tab === 'host' ? 'active' : ''}
               onClick={(): void => setTab('host')}
             >
-              🏠 Создать комнату
+              {t('online.tabHost')}
             </button>
             <button
               type="button"
@@ -406,7 +444,7 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
               className={tab === 'guest' ? 'active' : ''}
               onClick={(): void => setTab('guest')}
             >
-              🚪 Войти по коду
+              {t('online.tabGuest')}
             </button>
           </div>
 
@@ -420,17 +458,19 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
                     selectedId={hostCountryId}
                     unavailableIds={hostUnavailable}
                     onSelectCountry={(id): void => setHostCountryId(id)}
+                    t={t}
+                    countryName={cName}
                   />
                 </div>
               </div>
-              <div className="scope-switch online-scope" role="group" aria-label="Масштаб карты">
+              <div className="scope-switch online-scope" role="group" aria-label={t('online.scopeAria')}>
                 <button
                   type="button"
                   className={scope === 'europe' ? 'active' : ''}
                   aria-pressed={scope === 'europe'}
                   onClick={(): void => { setScope('europe'); setHostCountryId(null); }}
                 >
-                  🇪🇺 Европа
+                  {t('scope.europe')}
                 </button>
                 <button
                   type="button"
@@ -438,14 +478,14 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
                   aria-pressed={scope === 'world'}
                   onClick={(): void => { setScope('world'); setHostCountryId(null); }}
                 >
-                  🌍 Весь мир
+                  {t('scope.world')}
                 </button>
               </div>
               <div className="online-actions">
                 <p className="online-note">
                   {hostPicked
-                    ? `Ваша страна: ${hostPicked.nameRu}. Гость сможет выбрать только соседнюю с ней.`
-                    : 'Нажмите свою страну на карте, затем создайте комнату.'}
+                    ? t('online.hostYour', { name: cName(hostPicked) })
+                    : t('online.hostPick')}
                 </p>
                 <button
                   type="button"
@@ -453,13 +493,13 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
                   disabled={!hostCountryId}
                   onClick={startHosting}
                 >
-                  🎮 Создать комнату
+                  {t('online.createRoom')}
                 </button>
               </div>
             </>
           ) : (
             <div className="online-join">
-              <label className="online-label" htmlFor="room-code">Код комнаты от хоста</label>
+              <label className="online-label" htmlFor="room-code">{t('online.codeLabel')}</label>
               <input
                 id="room-code"
                 className="online-input code-input"
@@ -472,11 +512,9 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
                 onChange={(e): void => setCodeInput(e.target.value.toUpperCase())}
                 placeholder="ABC123"
               />
-              <p className="online-note">
-                После входа хост пришлёт масштаб карты — останется выбрать соседнюю с его страной страну.
-              </p>
+              <p className="online-note">{t('online.joinNote')}</p>
               <button type="button" className="btn-primary" onClick={joinByCode}>
-                🚪 Войти в комнату
+                {t('online.join')}
               </button>
             </div>
           )}
@@ -485,18 +523,17 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
 
       {phase === 'waitingGuest' && (
         <div className="online-wait">
-          <p className="online-note">Сообщите этот код другу:</p>
+          <p className="online-note">{t('online.waitShare')}</p>
           <div className="big-code">{myCode}</div>
-          <p className="online-note">Ждём, пока гость введёт код и выберет соседнюю страну…</p>
-          <button type="button" className="btn-ghost" onClick={leaveMatch}>✕ Отменить комнату</button>
+          <p className="online-note">{t('online.waitGuest')}</p>
+          <button type="button" className="btn-ghost" onClick={leaveMatch}>{t('online.cancelRoom')}</button>
         </div>
       )}
 
       {phase === 'guestPick' && guestLobby && (
         <>
           <p className="online-note center">
-            Хост играет за <b>{guestHostCountry?.nameRu ?? '—'}</b>. Выберите соседнюю с ней страну —
-            остальные недоступны.
+            {t('online.guestPickHead', { name: guestHostCountry ? cName(guestHostCountry) : '—' })}
           </p>
           <div className="online-map">
             <div className="picker-map">
@@ -506,6 +543,8 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
                 selectedId={guestCountryId}
                 unavailableIds={guestUnavailable}
                 onSelectCountry={(id): void => setGuestCountryId(id)}
+                t={t}
+                countryName={cName}
               />
             </div>
           </div>
@@ -516,18 +555,27 @@ export default function OnlineScreen({ onExit }: OnlineScreenProps) {
               disabled={!guestCountryId}
               onClick={confirmGuestCountry}
             >
-              {guestPicked ? `▶ Играть за ${guestPicked.nameRu}` : 'Выберите страну на карте'}
+              {guestPicked ? t('online.playFor', { name: cName(guestPicked) }) : t('online.chooseCountry')}
             </button>
-            <button type="button" className="btn-ghost" onClick={leaveMatch}>✕ Выйти</button>
+            <button type="button" className="btn-ghost" onClick={leaveMatch}>{t('online.exit')}</button>
           </div>
         </>
       )}
 
       {phase === 'waitingStart' && (
         <div className="online-wait">
-          <p className="online-note">⏳ Ждём старт матча от хоста…</p>
-          <button type="button" className="btn-ghost" onClick={leaveMatch}>✕ Отмена</button>
+          <p className="online-note">{t('online.waitStart')}</p>
+          <button type="button" className="btn-ghost" onClick={leaveMatch}>{t('online.cancel')}</button>
         </div>
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          t={t}
+          lang={lang}
+          onLangChange={changeLang}
+          onClose={(): void => setSettingsOpen(false)}
+        />
       )}
     </main>
   );

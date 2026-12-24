@@ -12,6 +12,11 @@ import {
 import type {
   CountryData, GameEvent, GameState, PlayerAction, UnitKind,
 } from '../engine/types';
+import {
+  BUILDING_I18N, MISSIONS_I18N, UNIT_I18N, countryDisplayName, countryNameSwapMap,
+  loadLang, localizeEngineText, makeT, saveLang, type Lang,
+} from '../i18n';
+import SettingsModal from './SettingsModal';
 
 const ENEMY_SHADES = ['#8c4444', '#7c3a4a', '#93502f', '#6e3f63', '#86504f', '#5f4455'];
 const NEUTRAL_SHADES = ['#5b6b7a', '#647686', '#52616e', '#6d5f6a'];
@@ -76,15 +81,36 @@ interface GameScreenProps {
   onCommit?: (state: GameState, events: GameEvent[]) => void;
   /** хост: регистрация тихого применения действий гостя */
   controlRef?: GameControlRef;
+  /** язык интерфейса (управляемый App; без него — собственный с сохранением в localStorage) */
+  lang?: Lang;
+  onLangChange?: (lang: Lang) => void;
 }
 
 export default function GameScreen({
   countries, scope, countryId, onExit, onRestart,
   mode = 'solo', humanId = 'human-1', initialState = null,
   remoteSnapshot = null, remoteNotice = null, onAction, onCommit, controlRef,
+  lang: langProp, onLangChange: onLangChangeProp,
 }: GameScreenProps) {
   const HUMAN = humanId;
   const byId = useMemo(() => new Map(countries.map((c) => [c.id, c])), [countries]);
+  const [innerLang, setInnerLang] = useState<Lang>(() => loadLang());
+  const lang: Lang = langProp ?? innerLang;
+  const changeLang = useCallback((next: Lang): void => {
+    if (onLangChangeProp) onLangChangeProp(next);
+    else {
+      setInnerLang(next);
+      saveLang(next);
+    }
+  }, [onLangChangeProp]);
+  const t = useMemo(() => makeT(lang), [lang]);
+  const swapMap = useMemo(() => countryNameSwapMap(countries), [countries]);
+  const loc = useCallback(
+    (text: string): string => localizeEngineText(text, lang, swapMap),
+    [lang, swapMap],
+  );
+  const cName = useCallback((c: CountryData): string => countryDisplayName(c, lang), [lang]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [game, setGame] = useState<GameState>(() =>
     initialState ?? createGame({ countries, humans: [{ id: HUMAN, name: 'Вы', countryId }] }));
   const gameRef = useRef(game);
@@ -115,9 +141,9 @@ export default function GameScreen({
       if (e.kind === 'capture') tone = 'ok';
       else if (e.kind === 'battle') tone = e.text.includes('разбита') ? 'bad' : 'warn';
       else if (e.kind === 'info' && e.text.includes('⛵')) tone = 'warn';
-      pushToast(e.text, tone);
+      pushToast(loc(e.text), tone);
     }
-  }, [pushToast]);
+  }, [pushToast, loc]);
 
   const commit = useCallback((next: GameState, events: GameEvent[]) => {
     gameRef.current = next;
@@ -129,17 +155,17 @@ export default function GameScreen({
   const act = useCallback((a: PlayerAction): boolean => {
     if (mode === 'guest') {
       const ok = onAction ? onAction(a) : false;
-      if (!ok) pushToast('📡 Нет связи с хостом — действие не отправлено', 'bad');
+      if (!ok) pushToast(t('toast.noConnection'), 'bad');
       return ok;
     }
     const r = applyAction(gameRef.current, a);
     if (r.error) {
-      pushToast(r.error, 'bad');
+      pushToast(loc(r.error), 'bad');
       return false;
     }
     commit(r.state, r.events);
     return true;
-  }, [commit, pushToast, mode, onAction]);
+  }, [commit, pushToast, mode, onAction, t, loc]);
 
   // Хост: тихое применение действий гостя (ошибку хост вернёт автору, а не покажет себе)
   useEffect(() => {
@@ -202,21 +228,25 @@ export default function GameScreen({
   }, [mode, remoteSnapshot, handleEvents]);
 
   useEffect(() => {
-    if (remoteNotice) pushToast(remoteNotice.text, remoteNotice.tone);
-  }, [remoteNotice, pushToast]);
+    if (remoteNotice) pushToast(loc(remoteNotice.text), remoteNotice.tone);
+  }, [remoteNotice, pushToast, loc]);
 
   const me = getPlayer(game, HUMAN);
   const humanAlive = Boolean(me?.alive);
   const myRegionCount = playerRegions(game, HUMAN).length;
   const missionIdx = me?.missionIndex ?? 0;
   const campaignDone = missionIdx >= MISSIONS.length;
+  const missions = MISSIONS_I18N[lang];
   const missionLabel = campaignDone
-    ? '🏆 Кампания пройдена'
-    : `🎯 ${missionIdx + 1}/${MISSIONS.length} ${MISSIONS[missionIdx]?.title ?? ''}`;
+    ? t('hud.campaignDone')
+    : t('hud.mission', {
+      cur: missionIdx + 1, total: MISSIONS.length, title: missions[missionIdx]?.title ?? '',
+    });
   const victory = humanAlive && (myRegionCount === countries.length || campaignDone);
   const inc = incomeOf(game, HUMAN);
   const cap = manpowerCap(game, HUMAN);
-  const homeName = byId.get(countryId)?.nameRu ?? countryId;
+  const homeCountry = byId.get(countryId);
+  const homeName = homeCountry ? cName(homeCountry) : countryId;
 
   // Достижимые цели в режиме прицеливания
   const reachable = useMemo(() => {
@@ -259,7 +289,7 @@ export default function GameScreen({
   }, [game, countries, reachable, targeting?.fromId]);
 
   // Бейджи армий гарнизонов и марши поверх карты (в координатах камеры)
-  const renderOverlay = (uiK: number) => {
+  const renderOverlay = (uiK: number, lonScale: number) => {
     const font = clamp(15 / uiK, 0.45, 2.0);
     const badgeR = clamp(7.5 / uiK, 0.3, 1.35);
     const elements: React.ReactNode[] = [];
@@ -275,7 +305,10 @@ export default function GameScreen({
         if (region.army[k] > 0) { strongest = k; break; }
       }
       elements.push(
-        <g key={`b-${c.id}`}>
+        <g
+          key={`b-${c.id}`}
+          transform={`translate(${c.capital.x} ${c.capital.y}) scale(${1 / lonScale} 1) translate(${-c.capital.x} ${-c.capital.y})`}
+        >
           {total > 0 && strongest && (
             <>
               <circle cx={c.capital.x} cy={c.capital.y} r={badgeR} fill="#0d1622" opacity={0.85} stroke="#000" strokeWidth={0.08} />
@@ -326,6 +359,7 @@ export default function GameScreen({
               strokeDasharray={`${font * 0.7} ${font * 0.5}`} opacity={0.85}
             />
           )}
+          <g transform={`scale(${1 / lonScale} 1)`}>
           <circle cx={0} cy={0} r={badgeR * 1.05} fill={isMine ? '#ffd75e' : '#ff8a7a'} stroke="#0a0f16" strokeWidth={0.1} />
           <text x={0} y={badgeR * 0.45} textAnchor="middle" fontSize={badgeR * 1.3}>
             {UNITS[m.unit].emoji}
@@ -336,6 +370,7 @@ export default function GameScreen({
           >
             {m.count}
           </text>
+          </g>
         </g>,
       );
     }
@@ -351,7 +386,7 @@ export default function GameScreen({
         return;
       }
       if (reachable && !reachable.has(id)) {
-        pushToast('🎯 Эта страна сейчас недостижима для выбранных войск.', 'bad');
+        pushToast(t('toast.unreachable'), 'bad');
         return;
       }
       const ok = targeting.mode === 'shell'
@@ -384,6 +419,9 @@ export default function GameScreen({
     });
   };
 
+  const targetingFrom = targeting ? byId.get(targeting.fromId) : undefined;
+  const targetingFromName = targetingFrom ? cName(targetingFrom) : '';
+
   const selectedCountry = selectedId ? byId.get(selectedId) : undefined;
   const selRegion = selectedId ? game.regions[selectedId] : undefined;
   const selOwner = selRegion ? getPlayer(game, selRegion.ownerId) : undefined;
@@ -406,28 +444,38 @@ export default function GameScreen({
           onSelectCountry={onCountryClick}
           fills={fills}
           overlay={renderOverlay}
+          t={t}
+          countryName={cName}
         />
       </div>
 
       <header className="hud">
         <div className="hud-strip">
           <span className="hud-flag">🏴 {homeName}</span>
-          <span className="hud-chip">{myRegionCount} рег.</span>
+          <span className="hud-chip">{t('hud.regions', { n: myRegionCount })}</span>
           <span className="hud-chip mission-chip">{missionLabel}</span>
           <span className="hud-spacer" />
           {mode !== 'guest' && (
-            <button type="button" className="hud-icon-btn" aria-label="Новая игра" onClick={onRestart}>↺</button>
+            <button type="button" className="hud-icon-btn" aria-label={t('aria.restart')} onClick={onRestart}>↺</button>
           )}
-          <button type="button" className="hud-icon-btn" aria-label="В меню выбора страны" onClick={onExit}>🏠</button>
+          <button
+            type="button"
+            className="hud-icon-btn"
+            aria-label={t('settings.title')}
+            onClick={(): void => setSettingsOpen(true)}
+          >
+            ⚙️
+          </button>
+          <button type="button" className="hud-icon-btn" aria-label={t('aria.exit')} onClick={onExit}>🏠</button>
         </div>
         <div className="hud-strip">
-          <span className="hud-res">💰 {Math.floor(me?.gold ?? 0)}<small> +{inc.gold.toFixed(1)}/с</small></span>
-          <span className="hud-res">👥 {Math.floor(me?.manpower ?? 0)}/{cap}<small> +{inc.pop.toFixed(1)}/с</small></span>
+          <span className="hud-res">💰 {Math.floor(me?.gold ?? 0)}<small> +{inc.gold.toFixed(1)}{t('stats.perSec')}</small></span>
+          <span className="hud-res">👥 {Math.floor(me?.manpower ?? 0)}/{cap}<small> +{inc.pop.toFixed(1)}{t('stats.perSec')}</small></span>
           <span className="hud-spacer" />
           {mode === 'guest' ? (
-            <span className="hud-chip" title="Скорость игры задаёт хост">⏩ ×{game.speed}</span>
+            <span className="hud-chip" title={t('hud.speedTitle')}>{t('hud.speed', { n: game.speed })}</span>
           ) : (
-            <div className="speed-switch" role="group" aria-label="Скорость игры">
+            <div className="speed-switch" role="group" aria-label={t('aria.speed')}>
               {[0, 1, 2, 3].map((s) => (
                 <button
                   key={s}
@@ -454,21 +502,21 @@ export default function GameScreen({
           const from = getPlayer(game, o.fromId);
           return (
             <div key={o.id} className="offer-card">
-              <div className="offer-text">🤝 <b>{from?.name}</b> предлагает союз!</div>
+              <div className="offer-text">🤝 <b>{loc(from?.name ?? '—')}</b> {t('offer.text')}</div>
               <div className="offer-btns">
                 <button
                   type="button"
                   className="mini-btn"
                   onClick={(): void => { act({ kind: 'respondAlliance', playerId: HUMAN, offerId: o.id, accept: true }); }}
                 >
-                  Принять
+                  {t('offer.accept')}
                 </button>
                 <button
                   type="button"
                   className="mini-btn alt"
                   onClick={(): void => { act({ kind: 'respondAlliance', playerId: HUMAN, offerId: o.id, accept: false }); }}
                 >
-                  Отклонить
+                  {t('offer.decline')}
                 </button>
               </div>
             </div>
@@ -480,7 +528,7 @@ export default function GameScreen({
         <button
           type="button"
           className={railPanel === 'missions' ? 'active' : ''}
-          aria-label="Миссии кампании"
+          aria-label={t('rail.missionsAria')}
           aria-pressed={railPanel === 'missions'}
           onClick={(): void => setRailPanel((r) => (r === 'missions' ? null : 'missions'))}
         >
@@ -489,7 +537,7 @@ export default function GameScreen({
         <button
           type="button"
           className={railPanel === 'stats' ? 'active' : ''}
-          aria-label="Статистика"
+          aria-label={t('rail.statsAria')}
           aria-pressed={railPanel === 'stats'}
           onClick={(): void => setRailPanel((r) => (r === 'stats' ? null : 'stats'))}
         >
@@ -498,7 +546,7 @@ export default function GameScreen({
         <button
           type="button"
           className={railPanel === 'help' ? 'active' : ''}
-          aria-label="Как играть"
+          aria-label={t('rail.helpAria')}
           aria-pressed={railPanel === 'help'}
           onClick={(): void => setRailPanel((r) => (r === 'help' ? null : 'help'))}
         >
@@ -509,12 +557,12 @@ export default function GameScreen({
       {railPanel && (
         <aside className="rail-popover">
           <div className="rail-pop-head">
-            <b>{railPanel === 'missions' ? '🎯 Кампания' : railPanel === 'stats' ? '📊 Статистика' : '❓ Как играть'}</b>
-            <button type="button" aria-label="Закрыть" onClick={(): void => setRailPanel(null)}>✕</button>
+            <b>{railPanel === 'missions' ? t('rail.missions') : railPanel === 'stats' ? t('rail.stats') : t('rail.help')}</b>
+            <button type="button" aria-label={t('rail.close')} onClick={(): void => setRailPanel(null)}>✕</button>
           </div>
           {railPanel === 'missions' && (
             <ul className="mission-list">
-              {MISSIONS.map((m, i) => (
+              {missions.map((m, i) => (
                 <li key={m.title} className={i < missionIdx ? 'done' : i === missionIdx ? 'current' : ''}>
                   {i < missionIdx ? '✅' : i === missionIdx ? '▶️' : '🔒'} <b>{m.title}</b> — {m.desc}
                 </li>
@@ -523,22 +571,22 @@ export default function GameScreen({
           )}
           {railPanel === 'stats' && (
             <ul className="stats-list">
-              <li>🏴 Регионов: <b>{myRegionCount}</b></li>
-              <li>💰 Доход: <b>{inc.gold.toFixed(1)}/с</b> · 👥 <b>{inc.pop.toFixed(1)}/с</b></li>
-              <li>🏗 Зданий построено: <b>{me?.stats.buildingsBuilt ?? 0}</b></li>
-              <li>⚔️ Выиграно боёв: <b>{me?.stats.battlesWon ?? 0}</b></li>
-              <li>🏴 Захвачено регионов: <b>{me?.stats.regionsCaptured ?? 0}</b></li>
-              <li>🎖 Всего нанято: <b>{me ? UNIT_ORDER.reduce((sum, k) => sum + me.stats.recruited[k], 0) : 0}</b></li>
+              <li>{t('stats.regions')} <b>{myRegionCount}</b></li>
+              <li>{t('stats.income')} <b>{inc.gold.toFixed(1)}{t('stats.perSec')}</b> · 👥 <b>{inc.pop.toFixed(1)}{t('stats.perSec')}</b></li>
+              <li>{t('stats.buildings')} <b>{me?.stats.buildingsBuilt ?? 0}</b></li>
+              <li>{t('stats.battles')} <b>{me?.stats.battlesWon ?? 0}</b></li>
+              <li>{t('stats.captured')} <b>{me?.stats.regionsCaptured ?? 0}</b></li>
+              <li>{t('stats.recruited')} <b>{me ? UNIT_ORDER.reduce((sum, k) => sum + me.stats.recruited[k], 0) : 0}</b></li>
             </ul>
           )}
           {railPanel === 'help' && (
             <div>
-              <p className="help-text"><b>Цель:</b> выполняйте миссии кампании (🎯 в HUD) и не дайте захватить все свои регионы.</p>
-              <p className="help-text"><b>Свой регион:</b> вкладки «Найм» и «Стройка». Нефтяной регион помечен 🛢 — нефть + завод дают синергию.</p>
-              <p className="help-text"><b>Атака:</b> «➜ Отправить» у войск и тап по цели. Артиллерия 🎯 бьёт на 2 перехода без захвата, авиация ✈️ — на 4 и возвращается.</p>
-              <p className="help-text"><b>Море:</b> переход через пролив — только из региона с портом ◆.</p>
-              <p className="help-text"><b>Союз:</b> 250💰 соседу в его панели. Союзники зелёные: через них можно маршировать. Торговля с мирными соседями даёт золото.</p>
-              <p className="help-text"><b>Скорость:</b> кнопки ⏸ ▶ ▶▶ ▶▶▶ вверху. В онлайне скоростью рулит хост.</p>
+              <p className="help-text">{t('help.goal')}</p>
+              <p className="help-text">{t('help.region')}</p>
+              <p className="help-text">{t('help.attack')}</p>
+              <p className="help-text">{t('help.sea')}</p>
+              <p className="help-text">{t('help.ally')}</p>
+              <p className="help-text">{t('help.speed')}</p>
             </div>
           )}
         </aside>
@@ -548,26 +596,26 @@ export default function GameScreen({
         <div className="target-bar">
           <div className="target-text">
             {targeting.mode === 'shell'
-              ? `🎯 Обстрел из «${byId.get(targeting.fromId)?.nameRu ?? ''}»`
+              ? t('target.bar.shell', { from: targetingFromName })
               : targeting.unit === 'aviation'
-                ? `✈️ Авиаудар из «${byId.get(targeting.fromId)?.nameRu ?? ''}»`
-                : `➜ Марш из «${byId.get(targeting.fromId)?.nameRu ?? ''}»`}
+                ? t('target.bar.strike', { from: targetingFromName })
+                : t('target.bar.move', { from: targetingFromName })}
             {' · '}{UNITS[targeting.unit].emoji}×{targeting.count}
-            <div className="target-hint">Нажмите страну-цель на карте (подсвечены достижимые)</div>
+            <div className="target-hint">{t('target.hint')}</div>
           </div>
           <div className="target-row">
             <div className="stepper">
               <button type="button" onClick={(): void => adjustCount((c) => c - 1)}>−1</button>
               <button type="button" onClick={(): void => adjustCount((c) => c + 1)}>+1</button>
               <button type="button" onClick={(): void => adjustCount((c) => c * 5)}>×5</button>
-              <button type="button" onClick={(): void => adjustCount((_c, avail) => avail)}>Все</button>
+              <button type="button" onClick={(): void => adjustCount((_c, avail) => avail)}>{t('target.all')}</button>
             </div>
             <button
               type="button"
               className="target-cancel"
               onClick={(): void => { setTargeting(null); setSelectedId(targeting.fromId); }}
             >
-              ✕ Отмена
+              {t('target.cancel')}
             </button>
           </div>
         </div>
@@ -577,24 +625,24 @@ export default function GameScreen({
         <section className="region-panel">
           <div className="panel-head">
             <div>
-              <div className="panel-title">{selectedCountry.nameRu}</div>
+              <div className="panel-title">{cName(selectedCountry)}</div>
               <div className="panel-sub">
                 {isMine
-                  ? 'Ваш регион'
+                  ? t('panel.yours')
                   : selRel === 'ally'
-                    ? `Союзник 🤝 · ${selOwner?.name ?? '—'}`
+                    ? t('panel.ally', { name: loc(selOwner?.name ?? '—') })
                     : selRel === 'war'
-                      ? `⚔️ Война · ${selOwner?.name ?? '—'}`
-                      : `Нейтрал · ${selOwner?.name ?? '—'}`}
+                      ? t('panel.war', { name: loc(selOwner?.name ?? '—') })
+                      : t('panel.neutral', { name: loc(selOwner?.name ?? '—') })}
                 {selRegion.buildings.length > 0
-                  ? ` · объектов: ${selRegion.buildings.length}`
+                  ? ` · ${t('panel.objects', { n: selRegion.buildings.length })}`
                   : ''}
               </div>
             </div>
             <button
               type="button"
               className="panel-close"
-              aria-label="Закрыть панель"
+              aria-label={t('panel.close')}
               onClick={(): void => setSelectedId(null)}
             >
               ✕
@@ -606,7 +654,7 @@ export default function GameScreen({
             <div className="panel-buildings">
               {selRegion.buildings.map((b) => (
                 <span key={b.id} className={`bld-chip${b.done ? '' : ' building'}`}>
-                  {BUILDINGS[b.kind].shape} {BUILDINGS[b.kind].name}
+                  {BUILDINGS[b.kind].shape} {BUILDING_I18N[lang][b.kind].name}
                   {!b.done && ` · ${Math.floor(b.progress * 100)}%`}
                 </span>
               ))}
@@ -614,20 +662,20 @@ export default function GameScreen({
           )}
 
           {selectedId && isOilRegion(selectedId) && (
-            <p className="panel-note">🛢 Нефтяной регион: нефть ● здесь особенно выгодна, а завод ◼ с ней даёт +20% золота.</p>
+            <p className="panel-note">{t('panel.oilNote')}</p>
           )}
 
           {isMine ? (
             <>
-              <div className="panel-tabs" role="tablist" aria-label="Разделы региона">
-                <button type="button" role="tab" aria-selected={panelTab === 'army'} className={panelTab === 'army' ? 'active' : ''} onClick={(): void => setPanelTab('army')}>🎖 Армия</button>
-                <button type="button" role="tab" aria-selected={panelTab === 'hire'} className={panelTab === 'hire' ? 'active' : ''} onClick={(): void => setPanelTab('hire')}>➕ Найм</button>
-                <button type="button" role="tab" aria-selected={panelTab === 'build'} className={panelTab === 'build' ? 'active' : ''} onClick={(): void => setPanelTab('build')}>🏗 Стройка</button>
+              <div className="panel-tabs" role="tablist" aria-label={t('panel.tabs')}>
+                <button type="button" role="tab" aria-selected={panelTab === 'army'} className={panelTab === 'army' ? 'active' : ''} onClick={(): void => setPanelTab('army')}>{t('tab.army')}</button>
+                <button type="button" role="tab" aria-selected={panelTab === 'hire'} className={panelTab === 'hire' ? 'active' : ''} onClick={(): void => setPanelTab('hire')}>{t('tab.hire')}</button>
+                <button type="button" role="tab" aria-selected={panelTab === 'build'} className={panelTab === 'build' ? 'active' : ''} onClick={(): void => setPanelTab('build')}>{t('tab.build')}</button>
               </div>
 
               {panelTab === 'army' && (
                 <>
-              <h3>Армия</h3>
+              <h3>{t('section.army')}</h3>
               <div className="unit-rows">
                 {UNIT_ORDER.map((k) => {
                   const count = selRegion.army[k];
@@ -636,8 +684,8 @@ export default function GameScreen({
                     <div key={k} className={`unit-row${count === 0 ? ' empty' : ''}`}>
                       <span className="unit-ico">{def.emoji}</span>
                       <span className="unit-main">
-                        <b>{def.name} ×{count}</b>
-                        <small>атака {def.attack} · защита {def.defense}</small>
+                        <b>{UNIT_I18N[lang][k].name} ×{count}</b>
+                        <small>{t('unit.stats', { a: def.attack, d: def.defense })}</small>
                       </span>
                       {count > 0 && (
                         <span className="unit-actions">
@@ -646,7 +694,7 @@ export default function GameScreen({
                             className="mini-btn"
                             onClick={(): void => startTargeting(selectedCountry.id, k, 'move')}
                           >
-                            {k === 'aviation' ? '✈️ Удар' : '➜ Отправить'}
+                            {k === 'aviation' ? t('unit.strike') : t('unit.move')}
                           </button>
                           {k === 'artillery' && (
                             <button
@@ -654,7 +702,7 @@ export default function GameScreen({
                               className="mini-btn alt"
                               onClick={(): void => startTargeting(selectedCountry.id, k, 'shell')}
                             >
-                              🎯 Обстрел
+                              {t('unit.shell')}
                             </button>
                           )}
                         </span>
@@ -668,8 +716,8 @@ export default function GameScreen({
 
               {panelTab === 'hire' && (
                 <>
-              <h3>Найм</h3>
-              <div className="qty-switch" role="group" aria-label="Количество найма">
+              <h3>{t('section.hire')}</h3>
+              <div className="qty-switch" role="group" aria-label={t('hire.qty')}>
                 {[1, 5, 10].map((q) => (
                   <button
                     key={q}
@@ -689,12 +737,12 @@ export default function GameScreen({
                     <div key={`h-${k}`} className="unit-row">
                       <span className="unit-ico">{def.emoji}</span>
                       <span className="unit-main">
-                        <b>{def.name}{locked ? ' 🔒' : ''}</b>
+                        <b>{UNIT_I18N[lang][k].name}{locked ? ' 🔒' : ''}</b>
                         <small>
                           {def.costGold}💰 {def.costPop}👥
                           {locked && def.requiresBuilding
-                            ? ` · нужен ${BUILDINGS[def.requiresBuilding].name} ${BUILDINGS[def.requiresBuilding].shape}`
-                            : ` · ${def.desc}`}
+                            ? ` · ${t('hire.lockedNeed', { building: `${BUILDING_I18N[lang][def.requiresBuilding].name} ${BUILDINGS[def.requiresBuilding].shape}` })}`
+                            : ` · ${UNIT_I18N[lang][k].desc}`}
                         </small>
                       </span>
                       <button
@@ -702,7 +750,7 @@ export default function GameScreen({
                         className="mini-btn"
                         onClick={(): void => { act({ kind: 'hire', playerId: HUMAN, countryId: selectedCountry.id, unit: k, count: hireQty }); }}
                       >
-                        Нанять
+                        {t('hire.button')}
                       </button>
                     </div>
                   );
@@ -713,7 +761,7 @@ export default function GameScreen({
 
               {panelTab === 'build' && (
                 <>
-              <h3>Строительство</h3>
+              <h3>{t('section.build')}</h3>
               <div className="build-grid">
                 {BUILDING_ORDER.map((k) => {
                   const def = BUILDINGS[k];
@@ -726,13 +774,13 @@ export default function GameScreen({
                       type="button"
                       className="build-btn"
                       disabled={Boolean(constructing) || full}
-                      title={def.desc}
+                      title={BUILDING_I18N[lang][k].desc}
                       onClick={(): void => { act({ kind: 'build', playerId: HUMAN, countryId: selectedCountry.id, building: k }); }}
                     >
                       <span className="build-shape">{def.shape}</span>
-                      <span className="build-name">{def.name}{doneCount > 0 ? ` ×${doneCount}` : ''}</span>
+                      <span className="build-name">{BUILDING_I18N[lang][k].name}{doneCount > 0 ? ` ×${doneCount}` : ''}</span>
                       <span className="build-cost">
-                        {constructing ? `строится ${Math.floor(constructing.progress * 100)}%` : `${def.cost}💰`}
+                        {constructing ? t('build.costTime', { pct: Math.floor(constructing.progress * 100) }) : `${def.cost}💰`}
                       </span>
                       {constructing && (
                         <span className="build-prog"><i style={{ width: `${Math.round(constructing.progress * 100)}%` }} /></span>
@@ -742,43 +790,40 @@ export default function GameScreen({
                 })}
               </div>
               {selRegion.buildings.length >= MAX_BUILDINGS_PER_REGION && (
-                <p className="panel-note">Максимум 6 объектов в регионе.</p>
+                <p className="panel-note">{t('panel.maxNote')}</p>
               )}
                 </>
               )}
             </>
           ) : (
             <>
-              <h3>{selRel === 'ally' ? 'Гарнизон союзника' : selRel === 'war' ? 'Гарнизон врага' : 'Гарнизон'}</h3>
+              <h3>{selRel === 'ally' ? t('enemy.garrisonAlly') : selRel === 'war' ? t('enemy.garrisonWar') : t('enemy.garrison')}</h3>
               {armyTotal(selRegion.army) === 0 ? (
-                <p className="panel-note">🎉 Гарнизон пуст — регион легко захватить.</p>
+                <p className="panel-note">{t('enemy.empty')}</p>
               ) : (
                 <div className="unit-rows">
                   {UNIT_ORDER.filter((k) => selRegion.army[k] > 0).map((k) => (
                     <div key={k} className="unit-row">
                       <span className="unit-ico">{UNITS[k].emoji}</span>
                       <span className="unit-main">
-                        <b>{UNITS[k].name} ×{selRegion.army[k]}</b>
-                        <small>атака {UNITS[k].attack} · защита {UNITS[k].defense}</small>
+                        <b>{UNIT_I18N[lang][k].name} ×{selRegion.army[k]}</b>
+                        <small>{t('unit.stats', { a: UNITS[k].attack, d: UNITS[k].defense })}</small>
                       </span>
                     </div>
                   ))}
                 </div>
               )}
               {defenseBonusOf(selRegion) > 0 && (
-                <p className="panel-note">🛡️ Оборона усилена зданиями на {Math.round(defenseBonusOf(selRegion) * 100)}%.</p>
+                <p className="panel-note">{t('enemy.defBonus', { pct: Math.round(defenseBonusOf(selRegion) * 100) })}</p>
               )}
-              <p className="panel-note">
-                Выберите свой регион с армией, нажмите «➜ Отправить» или «✈️ Удар», затем эту страну.
-                Артиллерию можно оставить дома и нажать «🎯 Обстрел» (2 перехода).
-              </p>
+              <p className="panel-note">{t('enemy.hint')}</p>
               {selOwner?.isBot && selRel === 'neutral' && (
                 <button
                   type="button"
                   className="btn-ghost panel-wide"
                   onClick={(): void => { act({ kind: 'proposeAlliance', playerId: HUMAN, targetId: selRegion.ownerId }); }}
                 >
-                  🤝 Предложить союз · {ALLY_COST}💰
+                  {t('diplo.propose', { cost: ALLY_COST })}
                 </button>
               )}
               {selOwner?.isBot && selRel === 'ally' && (
@@ -787,14 +832,14 @@ export default function GameScreen({
                   className="btn-ghost panel-wide danger"
                   onClick={(): void => { act({ kind: 'breakAlliance', playerId: HUMAN, targetId: selRegion.ownerId }); }}
                 >
-                  💔 Разорвать союз (бот затаит обиду)
+                  {t('diplo.break')}
                 </button>
               )}
               {selRel === 'neutral' && !adjacentToMe && (
-                <p className="panel-note">Союз предлагается только соседним странам — сначала приблизьтесь к границе.</p>
+                <p className="panel-note">{t('diplo.notAdjacent')}</p>
               )}
               {selRel === 'ally' && (
-                <p className="panel-note">Союзник: ваши армии свободно проходят через его регионы и могут остаться гарнизоном, торговля продолжается.</p>
+                <p className="panel-note">{t('diplo.allyNote')}</p>
               )}
             </>
           )}
@@ -805,10 +850,10 @@ export default function GameScreen({
       {!humanAlive && (
         <div className="game-overlay">
           <div className="overlay-card">
-            <h2>💀 Поражение</h2>
-            <p>Все ваши регионы захвачены врагом.</p>
-            <button type="button" className="btn-primary" onClick={onRestart}>↺ Играть ещё раз</button>
-            <button type="button" className="btn-ghost" onClick={onExit}>🗺️ Другая страна</button>
+            <h2>{t('over.defeatTitle')}</h2>
+            <p>{t('over.defeatText')}</p>
+            <button type="button" className="btn-primary" onClick={onRestart}>{t('over.again')}</button>
+            <button type="button" className="btn-ghost" onClick={onExit}>{t('over.another')}</button>
           </div>
         </div>
       )}
@@ -816,15 +861,22 @@ export default function GameScreen({
       {humanAlive && victory && !victorySeen && (
         <div className="game-overlay">
           <div className="overlay-card">
-            <h2>🏆 Победа!</h2>
-            <p>{campaignDone
-              ? 'Кампания из 7 миссий пройдена — вы стали региональной державой!'
-              : 'Вы захватили все страны на этой карте!'}</p>
-            <button type="button" className="btn-primary" onClick={(): void => setVictorySeen(true)}>Продолжить</button>
-            <button type="button" className="btn-ghost" onClick={onRestart}>↺ Новая игра</button>
-            <button type="button" className="btn-ghost" onClick={onExit}>🗺️ Другая страна</button>
+            <h2>{t('over.victoryTitle')}</h2>
+            <p>{campaignDone ? t('over.victoryCampaign') : t('over.victoryMap')}</p>
+            <button type="button" className="btn-primary" onClick={(): void => setVictorySeen(true)}>{t('over.continue')}</button>
+            <button type="button" className="btn-ghost" onClick={onRestart}>{t('over.newGame')}</button>
+            <button type="button" className="btn-ghost" onClick={onExit}>{t('over.another')}</button>
           </div>
         </div>
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          t={t}
+          lang={lang}
+          onLangChange={changeLang}
+          onClose={(): void => setSettingsOpen(false)}
+        />
       )}
     </main>
   );

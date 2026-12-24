@@ -115,6 +115,7 @@ describe('stage 5: peaceful bots soak', () => {
 describe('stage 5: trade and synergies', () => {
   it('peaceful neighbor port/city give trade income; war stops it', () => {
     const base = tweak(newGame(), (s) => {
+      s.regions['g']!.buildings = []; // у острова g стартовый порт — убираем для чистого расчёта
       s.regions['b']!.buildings = [
         { id: 'p', kind: 'port', done: true, progress: 1 },
         { id: 'c', kind: 'city', done: true, progress: 1 },
@@ -131,6 +132,7 @@ describe('stage 5: trade and synergies', () => {
 
   it('factory synergy with ready oil boosts gold income', () => {
     const base = tweak(newGame(), (s) => {
+      s.regions['g']!.buildings = []; // см. выше: стартовый порт острова не должен давать торговлю
       s.regions['a']!.buildings = [
         { id: 'o', kind: 'oil', done: true, progress: 1 },
         { id: 'f', kind: 'factory', done: true, progress: 1 },
