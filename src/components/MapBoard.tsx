@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { CountryData } from '../engine/types';
 import type { MapScope } from '../data/datasets';
 
@@ -15,6 +15,10 @@ export interface MapBoardProps {
   /** страны, которые нельзя выбрать (без соседей) */
   unavailableIds: ReadonlySet<string>;
   onSelectCountry(id: string): void;
+  /** переопределение заливок по владельцам (игровой режим); null — расцветка выбора страны */
+  fills?: Readonly<Record<string, string>> | null;
+  /** слой поверх карты внутри камеры (армии, марши); получает текущий масштаб uiK */
+  overlay?: ((uiK: number) => ReactNode) | null;
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
@@ -23,7 +27,17 @@ interface CountryPathsProps {
   countries: CountryData[];
   selectedId: string | null;
   unavailableIds: ReadonlySet<string>;
+  fills: Readonly<Record<string, string>> | null;
   onSelect(id: string): void;
+}
+
+function fillsEqual(a: Readonly<Record<string, string>> | null | undefined,
+                    b: Readonly<Record<string, string>> | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => a[k] === b[k]);
 }
 
 /**
@@ -31,7 +45,7 @@ interface CountryPathsProps {
  * Камера двигается снаружи (DOM-трансформ), поэтому панорама/зум не вызывают ре-рендеров.
  */
 const CountryPaths = memo(
-  function CountryPaths({ countries, selectedId, unavailableIds, onSelect }: CountryPathsProps) {
+  function CountryPaths({ countries, selectedId, unavailableIds, fills, onSelect }: CountryPathsProps) {
     return (
       <g>
         {countries.map((c) => {
@@ -42,12 +56,12 @@ const CountryPaths = memo(
               key={c.id}
               d={c.path}
               data-country={c.id}
-              fill={unavailable ? 'url(#unavail-pattern)' : selected ? '#2e6fd8' : '#47617f'}
-              fillOpacity={unavailable ? 0.85 : selected ? 0.95 : 0.88}
+              fill={fills?.[c.id] ?? (unavailable ? 'url(#unavail-pattern)' : selected ? '#2e6fd8' : '#47617f')}
+              fillOpacity={fills?.[c.id] ? 0.94 : unavailable ? 0.85 : selected ? 0.95 : 0.88}
               stroke={selected ? '#ffd75e' : '#0c1219'}
               strokeWidth={selected ? 2.4 : 0.7}
               vectorEffect="non-scaling-stroke"
-              className={`country-path${unavailable ? '' : ' selectable'}`}
+              className={`country-path${unavailable || fills ? '' : ' selectable'}`}
               onClick={(): void => onSelect(c.id)}
             />
           );
@@ -58,7 +72,8 @@ const CountryPaths = memo(
   (prev, next) =>
     prev.countries === next.countries &&
     prev.selectedId === next.selectedId &&
-    prev.unavailableIds === next.unavailableIds,
+    prev.unavailableIds === next.unavailableIds &&
+    fillsEqual(prev.fills, next.fills),
 );
 
 interface PointerInfo { x: number; y: number }
@@ -68,7 +83,7 @@ const SCOPE_VIEW: Record<MapScope, { centerLon: number; centerLat: number; spanL
   world: { centerLon: 8, centerLat: 20, spanLon: 385, spanLat: 195 },
 };
 
-export default function MapBoard({ countries, scope, selectedId, unavailableIds, onSelectCountry }: MapBoardProps) {
+export default function MapBoard({ countries, scope, selectedId, unavailableIds, onSelectCountry, fills = null, overlay = null }: MapBoardProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const camGRef = useRef<SVGGElement | null>(null);
   const pointersRef = useRef<Map<number, PointerInfo>>(new Map());
@@ -246,6 +261,7 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
             countries={countries}
             selectedId={selectedId}
             unavailableIds={unavailableIds}
+            fills={fills}
             onSelect={stableSelect}
           />
           {/* Столицы — маленькие точки, помогают попадать по мелким странам */}
@@ -254,7 +270,8 @@ export default function MapBoard({ countries, scope, selectedId, unavailableIds,
               <circle key={`cap-${c.id}`} cx={c.capital.x} cy={c.capital.y} r={dotR} fill="#0a0f16" opacity={0.45} />
             ))}
           </g>
-          {selectedCountry && (
+          {overlay ? overlay(uiK) : null}
+          {selectedCountry && !fills && (
             <g pointerEvents="none">
               <circle cx={selectedCountry.capital.x} cy={selectedCountry.capital.y} r={dotR * 1.6} fill="#ffd75e" stroke="#0a0f16" strokeWidth={0.14} />
               <text

@@ -1,0 +1,562 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import MapBoard from './MapBoard';
+import type { MapScope } from '../data/datasets';
+import {
+  applyAction, armyTotal, bfsDistances, createGame, defenseBonusOf,
+  getPlayer, hasBuildingDone, incomeOf, manpowerCap, playerRegions, tick,
+} from '../engine/engine';
+import {
+  BUILDING_ORDER, BUILDINGS, MAX_BUILDINGS_PER_REGION, UNIT_ORDER, UNITS,
+} from '../engine/content';
+import type {
+  CountryData, GameEvent, GameState, PlayerAction, UnitKind,
+} from '../engine/types';
+
+const HUMAN = 'human-1';
+const ENEMY_SHADES = ['#8c4444', '#7c3a4a', '#93502f', '#6e3f63', '#86504f', '#5f4455'];
+const STRONGEST_ORDER: UnitKind[] = ['tanks', 'artillery', 'aviation', 'infantry'];
+const SPEED_LABELS: Record<number, string> = { 0: '⏸', 1: '▶', 2: '▶▶', 3: '▶▶▶' };
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+function hashOf(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+interface Toast {
+  id: number;
+  text: string;
+  tone: 'ok' | 'warn' | 'bad';
+}
+
+interface Targeting {
+  fromId: string;
+  unit: UnitKind;
+  mode: 'move' | 'shell';
+  count: number;
+}
+
+interface GameScreenProps {
+  countries: CountryData[];
+  scope: MapScope;
+  countryId: string;
+  onExit(): void;
+  onRestart(): void;
+}
+
+export default function GameScreen({ countries, scope, countryId, onExit, onRestart }: GameScreenProps) {
+  const byId = useMemo(() => new Map(countries.map((c) => [c.id, c])), [countries]);
+  const [game, setGame] = useState<GameState>(() =>
+    createGame({ countries, humans: [{ id: HUMAN, name: 'Вы', countryId }] }));
+  const gameRef = useRef(game);
+  const [selectedId, setSelectedId] = useState<string | null>(countryId);
+  const [targeting, setTargeting] = useState<Targeting | null>(null);
+  const [hireQty, setHireQty] = useState<number>(1);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [victorySeen, setVictorySeen] = useState(false);
+  const toastSeq = useRef(0);
+  const emptyUnavailable = useMemo(() => new Set<string>(), []);
+
+  const pushToast = useCallback((text: string, tone: Toast['tone']) => {
+    toastSeq.current += 1;
+    const id = toastSeq.current;
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 5600);
+  }, []);
+
+  const handleEvents = useCallback((events: GameEvent[]) => {
+    for (const e of events) {
+      if (e.playerId !== HUMAN) continue;
+      let tone: Toast['tone'] = 'ok';
+      if (e.kind === 'capture') tone = 'ok';
+      else if (e.kind === 'battle') tone = e.text.includes('разбита') ? 'bad' : 'warn';
+      else if (e.kind === 'info' && e.text.includes('⛵')) tone = 'warn';
+      pushToast(e.text, tone);
+    }
+  }, [pushToast]);
+
+  const commit = useCallback((next: GameState, events: GameEvent[]) => {
+    gameRef.current = next;
+    setGame(next);
+    handleEvents(events);
+  }, [handleEvents]);
+
+  const act = useCallback((a: PlayerAction): boolean => {
+    const r = applyAction(gameRef.current, a);
+    if (r.error) {
+      pushToast(r.error, 'bad');
+      return false;
+    }
+    commit(r.state, r.events);
+    return true;
+  }, [commit, pushToast]);
+
+  // Игровой цикл: rAF, движок шагает на dt×speed — марши интерполируются покадрово
+  useEffect(() => {
+    let raf = 0;
+    let last = performance.now();
+    const loop = (now: number): void => {
+      raf = requestAnimationFrame(loop);
+      const dtReal = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const cur = gameRef.current;
+      if (cur.speed === 0 || dtReal <= 0) return;
+      const me = getPlayer(cur, HUMAN);
+      if (me && !me.alive) return;
+      const r = tick(cur, dtReal * cur.speed);
+      if (r.state !== cur) commit(r.state, r.events);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [commit]);
+
+  const me = getPlayer(game, HUMAN);
+  const humanAlive = Boolean(me?.alive);
+  const myRegionCount = playerRegions(game, HUMAN).length;
+  const victory = humanAlive && myRegionCount === countries.length;
+  const inc = incomeOf(game, HUMAN);
+  const cap = manpowerCap(game, HUMAN);
+  const homeName = byId.get(countryId)?.nameRu ?? countryId;
+
+  // Достижимые цели в режиме прицеливания
+  const reachable = useMemo(() => {
+    if (!targeting) return null;
+    let dist: Map<string, number>;
+    if (targeting.mode === 'shell') dist = bfsDistances(game, targeting.fromId, 'land');
+    else if (targeting.unit === 'aviation') dist = bfsDistances(game, targeting.fromId, 'union');
+    else dist = bfsDistances(game, targeting.fromId, 'march', HUMAN, targeting.unit);
+    const maxD = targeting.mode === 'shell'
+      ? UNITS.artillery.range
+      : targeting.unit === 'aviation' ? UNITS.aviation.range : Number.POSITIVE_INFINITY;
+    const set = new Set<string>();
+    for (const [id, d] of dist) {
+      if (d === 0 || d > maxD) continue;
+      const owner = game.regions[id]?.ownerId;
+      if ((targeting.mode === 'shell' || targeting.unit === 'aviation') && owner === HUMAN) continue;
+      set.add(id);
+    }
+    return set;
+  }, [game, targeting]);
+
+  const fills = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const c of countries) {
+      const r = game.regions[c.id];
+      if (!r) continue;
+      if (reachable && !reachable.has(c.id) && c.id !== targeting?.fromId) {
+        out[c.id] = '#1b2735';
+      } else if (r.ownerId === HUMAN) {
+        out[c.id] = '#2e6fd8';
+      } else {
+        out[c.id] = ENEMY_SHADES[hashOf(c.id) % ENEMY_SHADES.length] as string;
+      }
+    }
+    return out;
+  }, [game, countries, reachable, targeting?.fromId]);
+
+  // Бейджи армий гарнизонов и марши поверх карты (в координатах камеры)
+  const renderOverlay = (uiK: number) => {
+    const font = clamp(15 / uiK, 0.45, 2.0);
+    const badgeR = clamp(7.5 / uiK, 0.3, 1.35);
+    const elements: React.ReactNode[] = [];
+
+    for (const c of countries) {
+      const region = game.regions[c.id];
+      if (!region) continue;
+      const total = armyTotal(region.army);
+      const shapes = region.buildings.map((b) => BUILDINGS[b.kind].shape).join('');
+      if (total <= 0 && !shapes) continue;
+      let strongest: UnitKind | null = null;
+      for (const k of STRONGEST_ORDER) {
+        if (region.army[k] > 0) { strongest = k; break; }
+      }
+      elements.push(
+        <g key={`b-${c.id}`}>
+          {total > 0 && strongest && (
+            <>
+              <circle cx={c.capital.x} cy={c.capital.y} r={badgeR} fill="#0d1622" opacity={0.85} stroke="#000" strokeWidth={0.08} />
+              <text x={c.capital.x} y={c.capital.y + badgeR * 0.42} textAnchor="middle" fontSize={badgeR * 1.25}>
+                {UNITS[strongest].emoji}
+              </text>
+              <text
+                x={c.capital.x + badgeR * 0.95} y={c.capital.y + badgeR * 0.55}
+                fontSize={font * 0.72} fill="#fff" stroke="#0a0f16" strokeWidth={font * 0.16}
+                paintOrder="stroke" fontWeight={700}
+              >
+                {total}
+              </text>
+            </>
+          )}
+          {shapes && (
+            <text
+              x={c.capital.x} y={c.capital.y + (total > 0 ? badgeR + font * 0.85 : font * 0.4)}
+              textAnchor="middle" fontSize={font * 0.78} fill="#ffd75e"
+              stroke="#0a0f16" strokeWidth={font * 0.18} paintOrder="stroke" fontWeight={700}
+            >
+              {shapes}
+            </text>
+          )}
+        </g>,
+      );
+    }
+
+    for (const m of game.marches) {
+      const from = byId.get(m.path[m.hopIndex] ?? '');
+      const to = byId.get(m.path[m.hopIndex + 1] ?? '');
+      if (!from || !to) continue;
+      const x = lerp(from.capital.x, to.capital.x, clamp(m.progress, 0, 1));
+      const y = lerp(from.capital.y, to.capital.y, clamp(m.progress, 0, 1));
+      const isMine = m.ownerId === HUMAN;
+      elements.push(
+        <g key={`m-${m.id}`}>
+          {m.mode === 'airstrike' && (
+            <line
+              x1={from.capital.x} y1={from.capital.y} x2={x} y2={y}
+              stroke={isMine ? '#ffd75e' : '#ff8a7a'} strokeWidth={font * 0.22}
+              strokeDasharray={`${font * 0.7} ${font * 0.5}`} opacity={0.85}
+            />
+          )}
+          <circle cx={x} cy={y} r={badgeR * 1.05} fill={isMine ? '#ffd75e' : '#ff8a7a'} stroke="#0a0f16" strokeWidth={0.1} />
+          <text x={x} y={y + badgeR * 0.45} textAnchor="middle" fontSize={badgeR * 1.3}>
+            {UNITS[m.unit].emoji}
+          </text>
+          <text
+            x={x + badgeR * 1.1} y={y + badgeR * 0.6} fontSize={font * 0.72}
+            fill="#fff" stroke="#0a0f16" strokeWidth={font * 0.16} paintOrder="stroke" fontWeight={700}
+          >
+            {m.count}
+          </text>
+        </g>,
+      );
+    }
+
+    return <g pointerEvents="none">{elements}</g>;
+  };
+
+  const onCountryClick = (id: string): void => {
+    if (targeting) {
+      if (id === targeting.fromId) {
+        setTargeting(null);
+        setSelectedId(id);
+        return;
+      }
+      if (reachable && !reachable.has(id)) {
+        pushToast('🎯 Эта страна сейчас недостижима для выбранных войск.', 'bad');
+        return;
+      }
+      const ok = targeting.mode === 'shell'
+        ? act({ kind: 'shell', playerId: HUMAN, fromId: targeting.fromId, toId: id, count: targeting.count })
+        : act({ kind: 'move', playerId: HUMAN, fromId: targeting.fromId, toId: id, unit: targeting.unit, count: targeting.count });
+      if (ok) {
+        setTargeting(null);
+        setSelectedId(id);
+      }
+      return;
+    }
+    setSelectedId(id);
+  };
+
+  const startTargeting = (fromId: string, unit: UnitKind, mode: 'move' | 'shell'): void => {
+    const region = game.regions[fromId];
+    if (!region) return;
+    const avail = region.army[unit];
+    if (avail <= 0) return;
+    setTargeting({ fromId, unit, mode, count: avail });
+    setSelectedId(fromId);
+  };
+
+  const adjustCount = (fn: (cur: number, avail: number) => number): void => {
+    setTargeting((t) => {
+      if (!t) return t;
+      const avail = gameRef.current.regions[t.fromId]?.army[t.unit] ?? 0;
+      if (avail <= 0) return t;
+      return { ...t, count: clamp(fn(t.count, avail), 1, avail) };
+    });
+  };
+
+  const selectedCountry = selectedId ? byId.get(selectedId) : undefined;
+  const selRegion = selectedId ? game.regions[selectedId] : undefined;
+  const selOwner = selRegion ? getPlayer(game, selRegion.ownerId) : undefined;
+  const isMine = Boolean(selRegion && selRegion.ownerId === HUMAN);
+
+  return (
+    <main className="game-screen">
+      <div className="picker-map">
+        <MapBoard
+          countries={countries}
+          scope={scope}
+          selectedId={targeting ? targeting.fromId : selectedId}
+          unavailableIds={emptyUnavailable}
+          onSelectCountry={onCountryClick}
+          fills={fills}
+          overlay={renderOverlay}
+        />
+      </div>
+
+      <header className="hud">
+        <div className="hud-strip">
+          <span className="hud-flag">🏴 {homeName}</span>
+          <span className="hud-chip">{myRegionCount} рег.</span>
+          <span className="hud-spacer" />
+          <button type="button" className="hud-icon-btn" aria-label="Новая игра" onClick={onRestart}>↺</button>
+          <button type="button" className="hud-icon-btn" aria-label="В меню выбора страны" onClick={onExit}>🏠</button>
+        </div>
+        <div className="hud-strip">
+          <span className="hud-res">💰 {Math.floor(me?.gold ?? 0)}<small> +{inc.gold.toFixed(1)}/с</small></span>
+          <span className="hud-res">👥 {Math.floor(me?.manpower ?? 0)}/{cap}<small> +{inc.pop.toFixed(1)}/с</small></span>
+          <span className="hud-spacer" />
+          <div className="speed-switch" role="group" aria-label="Скорость игры">
+            {[0, 1, 2, 3].map((s) => (
+              <button
+                key={s}
+                type="button"
+                className={game.speed === s ? 'active' : ''}
+                onClick={(): void => { act({ kind: 'setSpeed', playerId: HUMAN, speed: s }); }}
+              >
+                {SPEED_LABELS[s] ?? '▶'}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.tone}`}>{t.text}</div>
+        ))}
+      </div>
+
+      {targeting && (
+        <div className="target-bar">
+          <div className="target-text">
+            {targeting.mode === 'shell'
+              ? `🎯 Обстрел из «${byId.get(targeting.fromId)?.nameRu ?? ''}»`
+              : targeting.unit === 'aviation'
+                ? `✈️ Авиаудар из «${byId.get(targeting.fromId)?.nameRu ?? ''}»`
+                : `➜ Марш из «${byId.get(targeting.fromId)?.nameRu ?? ''}»`}
+            {' · '}{UNITS[targeting.unit].emoji}×{targeting.count}
+            <div className="target-hint">Нажмите страну-цель на карте (подсвечены достижимые)</div>
+          </div>
+          <div className="target-row">
+            <div className="stepper">
+              <button type="button" onClick={(): void => adjustCount((c) => c - 1)}>−1</button>
+              <button type="button" onClick={(): void => adjustCount((c) => c + 1)}>+1</button>
+              <button type="button" onClick={(): void => adjustCount((c) => c * 5)}>×5</button>
+              <button type="button" onClick={(): void => adjustCount((_c, avail) => avail)}>Все</button>
+            </div>
+            <button
+              type="button"
+              className="target-cancel"
+              onClick={(): void => { setTargeting(null); setSelectedId(targeting.fromId); }}
+            >
+              ✕ Отмена
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!targeting && selectedCountry && selRegion && (
+        <section className="region-panel">
+          <div className="panel-head">
+            <div>
+              <div className="panel-title">{selectedCountry.nameRu}</div>
+              <div className="panel-sub">
+                {isMine
+                  ? 'Ваш регион'
+                  : `Враг: ${selOwner?.name ?? '—'}`}
+                {selRegion.buildings.length > 0
+                  ? ` · объектов: ${selRegion.buildings.length}`
+                  : ''}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="panel-close"
+              aria-label="Закрыть панель"
+              onClick={(): void => setSelectedId(null)}
+            >
+              ✕
+            </button>
+          </div>
+
+          {selRegion.buildings.length > 0 && (
+            <div className="panel-buildings">
+              {selRegion.buildings.map((b) => (
+                <span key={b.id} className={`bld-chip${b.done ? '' : ' building'}`}>
+                  {BUILDINGS[b.kind].shape} {BUILDINGS[b.kind].name}
+                  {!b.done && ` · ${Math.floor(b.progress * 100)}%`}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {isMine ? (
+            <>
+              <h3>Армия</h3>
+              <div className="unit-rows">
+                {UNIT_ORDER.map((k) => {
+                  const count = selRegion.army[k];
+                  const def = UNITS[k];
+                  return (
+                    <div key={k} className={`unit-row${count === 0 ? ' empty' : ''}`}>
+                      <span className="unit-ico">{def.emoji}</span>
+                      <span className="unit-main">
+                        <b>{def.name} ×{count}</b>
+                        <small>атака {def.attack} · защита {def.defense}</small>
+                      </span>
+                      {count > 0 && (
+                        <span className="unit-actions">
+                          <button
+                            type="button"
+                            className="mini-btn"
+                            onClick={(): void => startTargeting(selectedCountry.id, k, 'move')}
+                          >
+                            {k === 'aviation' ? '✈️ Удар' : '➜ Отправить'}
+                          </button>
+                          {k === 'artillery' && (
+                            <button
+                              type="button"
+                              className="mini-btn alt"
+                              onClick={(): void => startTargeting(selectedCountry.id, k, 'shell')}
+                            >
+                              🎯 Обстрел
+                            </button>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <h3>Найм</h3>
+              <div className="qty-switch" role="group" aria-label="Количество найма">
+                {[1, 5, 10].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className={hireQty === q ? 'active' : ''}
+                    onClick={(): void => setHireQty(q)}
+                  >
+                    ×{q}
+                  </button>
+                ))}
+              </div>
+              <div className="unit-rows">
+                {UNIT_ORDER.map((k) => {
+                  const def = UNITS[k];
+                  const locked = def.requiresBuilding !== null && !hasBuildingDone(game, HUMAN, def.requiresBuilding);
+                  return (
+                    <div key={`h-${k}`} className="unit-row">
+                      <span className="unit-ico">{def.emoji}</span>
+                      <span className="unit-main">
+                        <b>{def.name}{locked ? ' 🔒' : ''}</b>
+                        <small>
+                          {def.costGold}💰 {def.costPop}👥
+                          {locked && def.requiresBuilding
+                            ? ` · нужен ${BUILDINGS[def.requiresBuilding].name} ${BUILDINGS[def.requiresBuilding].shape}`
+                            : ` · ${def.desc}`}
+                        </small>
+                      </span>
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        onClick={(): void => { act({ kind: 'hire', playerId: HUMAN, countryId: selectedCountry.id, unit: k, count: hireQty }); }}
+                      >
+                        Нанять
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <h3>Строительство</h3>
+              <div className="build-grid">
+                {BUILDING_ORDER.map((k) => {
+                  const def = BUILDINGS[k];
+                  const constructing = selRegion.buildings.find((b) => b.kind === k && !b.done);
+                  const doneCount = selRegion.buildings.filter((b) => b.kind === k && b.done).length;
+                  const full = selRegion.buildings.length >= MAX_BUILDINGS_PER_REGION;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      className="build-btn"
+                      disabled={Boolean(constructing) || full}
+                      title={def.desc}
+                      onClick={(): void => { act({ kind: 'build', playerId: HUMAN, countryId: selectedCountry.id, building: k }); }}
+                    >
+                      <span className="build-shape">{def.shape}</span>
+                      <span className="build-name">{def.name}{doneCount > 0 ? ` ×${doneCount}` : ''}</span>
+                      <span className="build-cost">
+                        {constructing ? `строится ${Math.floor(constructing.progress * 100)}%` : `${def.cost}💰`}
+                      </span>
+                      {constructing && (
+                        <span className="build-prog"><i style={{ width: `${Math.round(constructing.progress * 100)}%` }} /></span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {selRegion.buildings.length >= MAX_BUILDINGS_PER_REGION && (
+                <p className="panel-note">Максимум 6 объектов в регионе.</p>
+              )}
+            </>
+          ) : (
+            <>
+              <h3>Гарнизон врага</h3>
+              {armyTotal(selRegion.army) === 0 ? (
+                <p className="panel-note">🎉 Гарнизон пуст — регион легко захватить.</p>
+              ) : (
+                <div className="unit-rows">
+                  {UNIT_ORDER.filter((k) => selRegion.army[k] > 0).map((k) => (
+                    <div key={k} className="unit-row">
+                      <span className="unit-ico">{UNITS[k].emoji}</span>
+                      <span className="unit-main">
+                        <b>{UNITS[k].name} ×{selRegion.army[k]}</b>
+                        <small>атака {UNITS[k].attack} · защита {UNITS[k].defense}</small>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {defenseBonusOf(selRegion) > 0 && (
+                <p className="panel-note">🛡️ Оборона усилена зданиями на {Math.round(defenseBonusOf(selRegion) * 100)}%.</p>
+              )}
+              <p className="panel-note">
+                Выберите свой регион с армией, нажмите «➜ Отправить» или «✈️ Удар», затем эту страну.
+                Артиллерию можно оставить дома и нажать «🎯 Обстрел» (2 перехода).
+              </p>
+            </>
+          )}
+        </section>
+      )}
+
+      {!humanAlive && (
+        <div className="game-overlay">
+          <div className="overlay-card">
+            <h2>💀 Поражение</h2>
+            <p>Все ваши регионы захвачены врагом.</p>
+            <button type="button" className="btn-primary" onClick={onRestart}>↺ Играть ещё раз</button>
+            <button type="button" className="btn-ghost" onClick={onExit}>🗺️ Другая страна</button>
+          </div>
+        </div>
+      )}
+
+      {humanAlive && victory && !victorySeen && (
+        <div className="game-overlay">
+          <div className="overlay-card">
+            <h2>🎉 Вся карта ваша!</h2>
+            <p>Вы захватили все страны на этой карте. Кампания и финал — на этапе 5.</p>
+            <button type="button" className="btn-primary" onClick={(): void => setVictorySeen(true)}>Продолжить</button>
+            <button type="button" className="btn-ghost" onClick={onRestart}>↺ Новая игра</button>
+            <button type="button" className="btn-ghost" onClick={onExit}>🗺️ Другая страна</button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

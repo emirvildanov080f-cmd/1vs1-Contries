@@ -45,7 +45,26 @@ export interface PlayerState {
   stats: PlayerStats;
 }
 
-export type GameEventKind = 'buildingReady' | 'info';
+export type GameEventKind = 'buildingReady' | 'battle' | 'capture' | 'info';
+
+/** Армия одного вида войск в пути между регионами. */
+export interface March {
+  id: string;
+  ownerId: string;
+  unit: UnitKind;
+  /** живых юнитов сейчас в пути */
+  count: number;
+  /** маршрут: path[0] — старт, последний элемент — пункт назначения */
+  path: string[];
+  /** индекс региона, где армия находится сейчас */
+  hopIndex: number;
+  /** 0..1 прогресс текущего перехода path[hopIndex] -> path[hopIndex+1] */
+  progress: number;
+  /** ground — марш с боями и захватом; airstrike — авиаудар с возвратом домой */
+  mode: 'ground' | 'airstrike';
+  /** летит/идёт домой (авиация после удара или отступившая наземная армия) */
+  returning: boolean;
+}
 
 export interface GameEvent {
   id: number;
@@ -65,6 +84,12 @@ export interface GameState {
   nextId: number;
   players: PlayerState[];
   regions: Record<string, RegionState>;
+  /** армии в пути (этап 4) */
+  marches: March[];
+  /** сухопутный граф соседства: id страны -> id соседей */
+  graph: Record<string, string[]>;
+  /** морские соседи (проливы): id страны -> id соседей */
+  seaGraph: Record<string, string[]>;
   /** id страны -> русское название (для событий; движок не зависит от датасета) */
   countryNames: Record<string, string>;
 }
@@ -72,7 +97,11 @@ export interface GameState {
 export type PlayerAction =
   | { kind: 'build'; playerId: string; countryId: string; building: BuildingKind }
   | { kind: 'hire'; playerId: string; countryId: string; unit: UnitKind; count: number }
-  | { kind: 'setSpeed'; playerId: string; speed: number };
+  | { kind: 'setSpeed'; playerId: string; speed: number }
+  /** Отправить войска из региона в другой: наземные маршируют кратчайшим путём с боями и захватом; авиация бьёт и возвращается (дальность 4) */
+  | { kind: 'move'; playerId: string; fromId: string; toId: string; unit: UnitKind; count: number }
+  /** Артиллерийский обстрел цели на расстоянии ≤2 перехода, без перемещения и захвата */
+  | { kind: 'shell'; playerId: string; fromId: string; toId: string; count: number };
 
 export interface ActionResult {
   state: GameState;

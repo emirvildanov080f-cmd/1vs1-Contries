@@ -1,24 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
 import MapBoard from './components/MapBoard';
+import GameScreen from './components/GameScreen';
 import { byIdForScope, countriesForScope, type MapScope } from './data/datasets';
 
-const STAGES: { title: string; status: string }[] = [
-  { title: 'Скелет: Vite + React + Capacitor + CI APK', status: '✅ этап 1' },
-  { title: 'Движок: экономика, здания-фигуры, войска', status: '✅ этап 2' },
-  { title: 'Карта: Европа / Весь мир, выбор страны на карте', status: '✅ этап 3' },
-  { title: 'Фронт: марши и бои', status: '⏳ этап 4' },
-  { title: 'Боты (мирные), дипломатия, миссии', status: '⏳ этап 5' },
-  { title: 'Онлайн: свой релей-сервер (бесплатный хостинг)', status: '⏳ этап 6' },
-  { title: 'UI-полировка и релиз v1.0.0', status: '⏳ этапы 7–8' },
-];
 
-type Screen = 'pick' | 'chosen';
+type Screen = 'pick' | 'game';
 
 export default function App() {
   const [scope, setScope] = useState<MapScope>('europe');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [screen, setScreen] = useState<Screen>('pick');
+  const [session, setSession] = useState(0);
   const noticeTimer = useRef<number | undefined>(undefined);
 
   const countries = countriesForScope(scope);
@@ -53,36 +46,16 @@ export default function App() {
     setNotice(null);
   };
 
-  if (screen === 'chosen' && selected) {
-    const neighborNames = selected.neighbors
-      .map((id) => byId.get(id)?.nameRu)
-      .filter((n): n is string => Boolean(n))
-      .join(', ');
+  if (screen === 'game' && selected) {
     return (
-      <main className="shell">
-        <div className="shapes" aria-hidden="true">▭ ◼ ▲ ● ◆ ✦</div>
-        <h1>{selected.nameRu}</h1>
-        <p className="sub">
-          Страна выбрана на карте ({scope === 'europe' ? 'Европа' : 'Весь мир'}).
-          Соседей: {selected.neighbors.length}{neighborNames ? ` — ${neighborNames}` : ''}.
-        </p>
-        <p className="chosen-next">Дальше по плану — этап 4: фронт, марши армий и бои.</p>
-        <button type="button" className="btn-primary chosen-btn" onClick={(): void => setScreen('pick')}>
-          🗺️ Выбрать другую страну
-        </button>
-        <section className="card">
-          <h2>План разработки</h2>
-          <ul className="stages">
-            {STAGES.map((s) => (
-              <li key={s.title}>
-                <span>{s.title}</span>
-                <b>{s.status}</b>
-              </li>
-            ))}
-          </ul>
-          <p className="note">Подробности: docs/planning/ROADMAP.md</p>
-        </section>
-      </main>
+      <GameScreen
+        key={`${scope}-${selected.id}-${session}`}
+        countries={countries}
+        scope={scope}
+        countryId={selected.id}
+        onExit={(): void => setScreen('pick')}
+        onRestart={(): void => setSession((n) => n + 1)}
+      />
     );
   }
 
@@ -138,7 +111,7 @@ export default function App() {
                   : ''}
               </div>
             </div>
-            <button type="button" className="btn-primary" onClick={(): void => setScreen('chosen')}>
+            <button type="button" className="btn-primary" onClick={(): void => { setSession((n) => n + 1); setScreen('game'); }}>
               ▶ Играть за {selected.nameRu}
             </button>
           </>
