@@ -13,7 +13,6 @@ import type {
   CountryData, GameEvent, GameState, PlayerAction, UnitKind,
 } from '../engine/types';
 
-const HUMAN = 'human-1';
 const ENEMY_SHADES = ['#8c4444', '#7c3a4a', '#93502f', '#6e3f63', '#86504f', '#5f4455'];
 const NEUTRAL_SHADES = ['#5b6b7a', '#647686', '#52616e', '#6d5f6a'];
 const STRONGEST_ORDER: UnitKind[] = ['tanks', 'artillery', 'aviation', 'infantry'];
@@ -41,18 +40,53 @@ interface Targeting {
   count: number;
 }
 
+export interface GameControl {
+  /** Применить чужое действие без тостов этого экрана; ошибку возвращает автору действия */
+  actSilent(a: PlayerAction): { ok: boolean; error: string | null };
+}
+
+export interface GameControlRef {
+  current: GameControl | null;
+}
+
+export interface RemoteSnapshot {
+  seq: number;
+  state: GameState;
+  events: GameEvent[];
+}
+
 interface GameScreenProps {
   countries: CountryData[];
   scope: MapScope;
   countryId: string;
   onExit(): void;
   onRestart(): void;
+  /** solo — локальная симуляция; host — шаги 0.25 c + рассылка; guest — рендер снапшотов хоста */
+  mode?: 'solo' | 'host' | 'guest';
+  humanId?: string;
+  /** готовое стартовое состояние (хост создал игру, гость получил первый снапшот) */
+  initialState?: GameState | null;
+  /** входящие снапшоты хоста (гость) */
+  remoteSnapshot?: RemoteSnapshot | null;
+  /** удалённые уведомления (ошибки действий, отключение соперника) */
+  remoteNotice?: { seq: number; text: string; tone: Toast['tone'] } | null;
+  /** гость: отправить действие хосту; false — нет связи */
+  onAction?: (a: PlayerAction) => boolean;
+  /** хост: после каждого коммита отправить снапшот гостю */
+  onCommit?: (state: GameState, events: GameEvent[]) => void;
+  /** хост: регистрация тихого применения действий гостя */
+  controlRef?: GameControlRef;
 }
 
-export default function GameScreen({ countries, scope, countryId, onExit, onRestart }: GameScreenProps) {
+export default function GameScreen({
+  countries, scope, countryId, onExit, onRestart,
+  mode = 'solo', humanId = 'human-1', initialState = null,
+  remoteSnapshot = null, remoteNotice = null, onAction, onCommit, controlRef,
+}: GameScreenProps) {
+  const HUMAN = humanId;
   const byId = useMemo(() => new Map(countries.map((c) => [c.id, c])), [countries]);
   const [game, setGame] = useState<GameState>(() =>
-    createGame({ countries, humans: [{ id: HUMAN, name: 'Вы', countryId }] }));
+    initialState ?? createGame({ countries, humans: [{ id: HUMAN, name: 'Вы', countryId }] }));
   const gameRef = useRef(game);
   const [selectedId, setSelectedId] = useState<string | null>(countryId);
   const [targeting, setTargeting] = useState<Targeting | null>(null);
@@ -84,9 +118,15 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
     gameRef.current = next;
     setGame(next);
     handleEvents(events);
-  }, [handleEvents]);
+    if (mode === 'host') onCommit?.(next, events);
+  }, [handleEvents, mode, onCommit]);
 
   const act = useCallback((a: PlayerAction): boolean => {
+    if (mode === 'guest') {
+      const ok = onAction ? onAction(a) : false;
+      if (!ok) pushToast('📡 Нет связи с хостом — действие не отправлено', 'bad');
+      return ok;
+    }
     const r = applyAction(gameRef.current, a);
     if (r.error) {
       pushToast(r.error, 'bad');
@@ -94,26 +134,71 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
     }
     commit(r.state, r.events);
     return true;
-  }, [commit, pushToast]);
+  }, [commit, pushToast, mode, onAction]);
 
-  // Игровой цикл: rAF, движок шагает на dt×speed — марши интерполируются покадрово
+  // Хост: тихое применение действий гостя (ошибку хост вернёт автору, а не покажет себе)
   useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      actSilent: (a: PlayerAction) => {
+        const r = applyAction(gameRef.current, a);
+        if (r.error) return { ok: false, error: r.error };
+        commit(r.state, r.events);
+        return { ok: true, error: null };
+      },
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  }, [controlRef, commit]);
+
+  // Игровой цикл: соло — плавный dt×speed; хост — фиксированные шаги 0.25 c с рассылкой снапшотов
+  useEffect(() => {
+    if (mode === 'guest') return;
     let raf = 0;
     let last = performance.now();
+    let acc = 0;
     const loop = (now: number): void => {
       raf = requestAnimationFrame(loop);
-      const dtReal = Math.min(0.1, (now - last) / 1000);
+      const dtReal = Math.min(0.5, (now - last) / 1000);
       last = now;
       const cur = gameRef.current;
       if (cur.speed === 0 || dtReal <= 0) return;
       const me = getPlayer(cur, HUMAN);
       if (me && !me.alive) return;
-      const r = tick(cur, dtReal * cur.speed);
+      if (mode === 'host') {
+        acc += dtReal * cur.speed;
+        let guard = 0;
+        while (acc >= 0.25 && guard < 8) {
+          guard += 1;
+          acc -= 0.25;
+          const r = tick(gameRef.current, 0.25);
+          if (r.state !== gameRef.current) commit(r.state, r.events);
+        }
+        if (acc > 1) acc = 0; // отставание не накапливаем
+        return;
+      }
+      const r = tick(cur, Math.min(0.1, dtReal) * cur.speed);
       if (r.state !== cur) commit(r.state, r.events);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [commit]);
+  }, [commit, mode, HUMAN]);
+
+  // Гость: применяем снапшоты хоста по seq, события показываем тостами
+  const lastSeqRef = useRef(0);
+  useEffect(() => {
+    if (mode !== 'guest' || !remoteSnapshot) return;
+    if (remoteSnapshot.seq <= lastSeqRef.current) return;
+    lastSeqRef.current = remoteSnapshot.seq;
+    gameRef.current = remoteSnapshot.state;
+    setGame(remoteSnapshot.state);
+    handleEvents(remoteSnapshot.events);
+  }, [mode, remoteSnapshot, handleEvents]);
+
+  useEffect(() => {
+    if (remoteNotice) pushToast(remoteNotice.text, remoteNotice.tone);
+  }, [remoteNotice, pushToast]);
 
   const me = getPlayer(game, HUMAN);
   const humanAlive = Boolean(me?.alive);
@@ -319,25 +404,31 @@ export default function GameScreen({ countries, scope, countryId, onExit, onRest
           <span className="hud-chip">{myRegionCount} рег.</span>
           <span className="hud-chip mission-chip">{missionLabel}</span>
           <span className="hud-spacer" />
-          <button type="button" className="hud-icon-btn" aria-label="Новая игра" onClick={onRestart}>↺</button>
+          {mode !== 'guest' && (
+            <button type="button" className="hud-icon-btn" aria-label="Новая игра" onClick={onRestart}>↺</button>
+          )}
           <button type="button" className="hud-icon-btn" aria-label="В меню выбора страны" onClick={onExit}>🏠</button>
         </div>
         <div className="hud-strip">
           <span className="hud-res">💰 {Math.floor(me?.gold ?? 0)}<small> +{inc.gold.toFixed(1)}/с</small></span>
           <span className="hud-res">👥 {Math.floor(me?.manpower ?? 0)}/{cap}<small> +{inc.pop.toFixed(1)}/с</small></span>
           <span className="hud-spacer" />
-          <div className="speed-switch" role="group" aria-label="Скорость игры">
-            {[0, 1, 2, 3].map((s) => (
-              <button
-                key={s}
-                type="button"
-                className={game.speed === s ? 'active' : ''}
-                onClick={(): void => { act({ kind: 'setSpeed', playerId: HUMAN, speed: s }); }}
-              >
-                {SPEED_LABELS[s] ?? '▶'}
-              </button>
-            ))}
-          </div>
+          {mode === 'guest' ? (
+            <span className="hud-chip" title="Скорость игры задаёт хост">⏩ ×{game.speed}</span>
+          ) : (
+            <div className="speed-switch" role="group" aria-label="Скорость игры">
+              {[0, 1, 2, 3].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={game.speed === s ? 'active' : ''}
+                  onClick={(): void => { act({ kind: 'setSpeed', playerId: HUMAN, speed: s }); }}
+                >
+                  {SPEED_LABELS[s] ?? '▶'}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </header>
 

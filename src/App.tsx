@@ -1,10 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
 import MapBoard from './components/MapBoard';
 import GameScreen from './components/GameScreen';
+import OnlineScreen from './components/OnlineScreen';
 import { byIdForScope, countriesForScope, type MapScope } from './data/datasets';
 
 
-type Screen = 'pick' | 'game';
+type Screen = 'pick' | 'game' | 'online';
 
 export default function App() {
   const [scope, setScope] = useState<MapScope>('europe');
@@ -45,6 +46,10 @@ export default function App() {
     setSelectedId(null);
     setNotice(null);
   };
+
+  if (screen === 'online') {
+    return <OnlineScreen onExit={(): void => setScreen('pick')} />;
+  }
 
   if (screen === 'game' && selected) {
     return (
@@ -121,6 +126,13 @@ export default function App() {
             Заштрихованные страны — без соседей, за них играть нельзя.
           </div>
         )}
+        <button
+          type="button"
+          className="btn-ghost online-btn"
+          onClick={(): void => setScreen('online')}
+        >
+          🌐 Играть онлайн с другом
+        </button>
       </div>
     </main>
   );

@@ -316,3 +316,58 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .offer-btns .mini-btn { flex: 1; }
 .panel-wide { margin-top: 12px; }
 .btn-ghost.danger { border-color: #d95f4b; color: #ffd9d2; }
+
+/* ---------- Этап 6: онлайн-лобби ---------- */
+.online-screen {
+  position: fixed; inset: 0; display: flex; flex-direction: column;
+  background: var(--bg); overflow: hidden;
+}
+.online-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+}
+.online-title { display: flex; align-items: center; gap: 10px; font-size: 1.1rem; }
+.conn-chip { font-size: 0.8rem; font-weight: 700; color: var(--muted); }
+.conn-chip.on { color: #3ddc84; }
+.conn-chip.connecting { color: var(--gold); }
+.online-server { padding: 0 12px 10px; }
+.online-label { display: block; font-size: 0.82rem; font-weight: 700; color: var(--muted); margin-bottom: 5px; }
+.online-input {
+  width: 100%; min-height: 50px; padding: 10px 14px; border-radius: 12px;
+  background: #162636; border: 1px solid var(--line); color: var(--text);
+  font-size: 1rem; font-family: inherit;
+}
+.online-input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
+.online-hint { color: var(--muted); font-size: 0.8rem; line-height: 1.45; margin: 7px 0 0; }
+.online-hint code { color: var(--gold); }
+.online-banner {
+  margin: 0 12px 10px; padding: 11px 14px; border-radius: 12px;
+  background: rgba(74, 38, 32, 0.96); border: 1px solid #d95f4b;
+  font-weight: 600; font-size: 0.9rem; line-height: 1.4;
+}
+.online-status { margin: 0 12px 10px; color: var(--gold); font-size: 0.9rem; font-weight: 600; }
+.online-note { color: var(--muted); font-size: 0.9rem; line-height: 1.5; margin: 0 0 10px; }
+.online-note.center { text-align: center; padding: 0 16px; }
+.lobby-tabs { display: flex; gap: 6px; padding: 0 12px 10px; }
+.lobby-tabs button {
+  flex: 1; min-height: 52px; border-radius: 14px;
+  background: #162636; border: 1px solid var(--line); color: var(--muted);
+  font-weight: 800; font-size: 0.98rem; cursor: pointer; touch-action: manipulation;
+}
+.lobby-tabs button.active { background: var(--gold); color: var(--gold-dark); border-color: #8a6a1c; }
+.online-map { position: relative; flex: 1; min-height: 240px; margin: 0 0 10px; }
+.online-scope { margin: 0 12px 10px; align-self: flex-start; }
+.online-actions { padding: 0 12px calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; }
+.online-actions .btn-primary:disabled { opacity: 0.45; }
+.online-join { padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 4px; }
+.code-input { text-transform: uppercase; font-size: 1.35rem; letter-spacing: 0.25em; text-align: center; font-weight: 800; }
+.online-wait {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; padding: 20px; text-align: center;
+}
+.big-code {
+  font-size: 2.6rem; font-weight: 800; letter-spacing: 0.3em; text-indent: 0.3em;
+  color: var(--gold); padding: 16px 20px; border-radius: 18px;
+  background: #162636; border: 1px dashed var(--gold);
+}
+.online-btn { margin-top: 10px; }

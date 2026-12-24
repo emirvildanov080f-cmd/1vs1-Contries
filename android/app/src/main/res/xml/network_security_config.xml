@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext (ws://) разрешён только локальным адресам: эмулятор и домашняя сеть для локального релея.
+     Публичный деплой обязан быть wss:// и cleartext ему не нужен.
+     Если ваш ПК в домашней сети имеет другой IP — добавьте его <domain> сюда. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+        <domain>10.0.2.2</domain>
+        <domain>192.168.0.100</domain>
+        <domain>192.168.1.100</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
